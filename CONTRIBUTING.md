@@ -39,7 +39,10 @@ is a good start. `portask destroy --stage <name>` cleans up.
 
 ## Releasing
 
-`pnpm changeset version` updates versions and changelogs. Once that is on `main`, `pnpm release` builds the packages,
-publishes every version that isn't on npm yet and tags it. `git push --follow-tags` shares the tags.
+1. Run `pnpm changeset version`, which updates versions and changelogs, and merge the result into `main`.
+2. Run the [Release workflow](https://github.com/examgoal/portask/actions/workflows/release.yml) on `main` with
+   "Publish to npm" ticked. Without it, the workflow only builds, tests and packs.
 
-Always publish with `pnpm release`, not `npm publish`: only pnpm replaces the `workspace:` versions in the packages.
+The workflow signs in to npm as a [trusted publisher](https://docs.npmjs.com/trusted-publishers), so there is no token to
+keep. A new package is the exception: npm needs it to exist first, so its first release uses a short-lived token in the
+`NPM_TOKEN` secret.

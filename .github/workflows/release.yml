@@ -1,0 +1,82 @@
+name: Release
+
+# Started by hand from the Actions tab, because a published version can't be taken back.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to npm. Leave this off to only build, test and pack.
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release
+
+jobs:
+  pack:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      packages: ${{ steps.pack.outputs.pack-dir-artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - id: mode
+        uses: changesets/action/select-mode@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
+      - name: Check that there is something to publish
+        if: steps.mode.outputs.mode != 'publish'
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
+        run: |
+          if [ "$MODE" = version ]; then
+            echo "::error::There are unreleased changesets. Run 'pnpm changeset version' and merge the result first."
+          else
+            echo "::error::Every version is already on npm."
+          fi
+          exit 1
+      - run: pnpm lint
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm check:packages
+      - id: pack
+        uses: changesets/action/pack@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
+        with:
+          publish-plan-artifact-id: ${{ steps.mode.outputs.publish-plan-artifact-id }}
+
+  # Kept apart, so that only this job can publish, and it runs no build or test code.
+  publish:
+    if: inputs.publish
+    needs: pack
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # pushes the version tags
+      id-token: write # signs in to npm as a trusted publisher
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - uses: changesets/action/publish@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
+        with:
+          pack-dir-artifact-id: ${{ needs.pack.outputs.packages }}
+        env:
+          # Only for a package's first release. npm needs a package to exist before it can trust this workflow.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
