@@ -35,13 +35,12 @@ export const onboard = task({
 - **Portable.** Tasks don't import anything from a cloud. AWS Lambda works today, and Cloudflare Workflows is next.
 
 > [!WARNING]
-> portask is new, not on npm yet, and has no production use behind it. Deploying has been tested on a real AWS account,
-> but only briefly. See [what has been tested](docs/deploy-aws.md#what-has-been-tested).
+> portask is new and has no production use behind it. Deploying has been tested on a real AWS account, but only briefly.
+> See [what has been tested](docs/deploy-aws.md#what-has-been-tested).
 
 ## Get started
 
-You need Node 22.13 or newer. Until portask is on npm, the install commands below fail. Try the
-[example app](examples/basic) in this repository instead.
+You need Node 22.13 or newer.
 
 ```sh
 npm install portask @portask/aws

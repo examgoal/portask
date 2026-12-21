@@ -45,4 +45,5 @@ is a good start. `portask destroy --stage <name>` cleans up.
 
 The workflow signs in to npm as a [trusted publisher](https://docs.npmjs.com/trusted-publishers), so there is no token to
 keep. A new package is the exception: npm needs it to exist first, so its first release uses a short-lived token in the
-`NPM_TOKEN` secret.
+`NPM_TOKEN` secret. npm then holds that release until a maintainer approves it under "Staged Packages" on npmjs.com, even
+though the workflow already reports success.
