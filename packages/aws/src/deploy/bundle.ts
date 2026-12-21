@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs"
+import { readFile } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { type BuildFailure, build } from "esbuild"
+import { type BuildFailure, build, type Plugin } from "esbuild"
 import { zipSync } from "fflate"
 import { PortaskError } from "portask"
 import { hash, type Target } from "../naming.ts"
@@ -24,6 +25,23 @@ const RUNTIMES = {
   task: { path: "@portask/aws/runtime", create: "createHandler" },
   // Apart, so that plain functions don't carry the SDK for durable ones.
   function: { path: "@portask/aws/runtime/functions", create: "createFunctionHandler" },
+}
+
+/** A source map that says nothing about the file it is added to. */
+const NO_MAP = `\n//# sourceMappingURL=data:application/json;base64,${btoa('{"version":3,"sources":[""],"mappings":"AAAA"}')}`
+
+/**
+ * Node reads the whole source map for the first stack trace. With the AWS SDK in it, that takes a small
+ * Lambda function most of a second, so only the project's own code is in the map.
+ */
+const ownCodeOnly: Plugin = {
+  name: "portask-source-map",
+  setup({ onLoad }) {
+    onLoad({ filter: /[\\/]node_modules[\\/].*\.[cm]?js$/ }, async ({ path }) => ({
+      contents: (await readFile(path, "utf8")) + NO_MAP,
+      loader: "js",
+    }))
+  },
 }
 
 /** Builds one task or function, with everything it imports, into a zip that Lambda can run. */
@@ -59,6 +77,7 @@ export async function bundle(
     legalComments: "none",
     sourcemap: "linked",
     sourcesContent: false,
+    plugins: [ownCodeOnly],
     logLevel: "silent",
     // CommonJS packages use names that ES modules don't have. `var` allows code to define its own.
     banner: {

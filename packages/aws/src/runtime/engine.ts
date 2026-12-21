@@ -58,7 +58,8 @@ export class LambdaEngine implements DurableEngine {
     const reason =
       "was still running when the time limit of its Lambda function was about to end. " +
       "Raise platform.aws.timeout of the task, or split the step."
-    return { timeLimit: { ms: left - Math.min(1_000, left / 10), reason } }
+    // Failing takes time too: making the first stack trace, recording the error, and what the task does next.
+    return { timeLimit: { ms: left - Math.min(3_000, left / 4), reason } }
   }
 
   async sleep({ name, until }: SleepOperation): Promise<void> {

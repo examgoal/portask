@@ -23,7 +23,7 @@ export class FakeAws {
   roles = new Map<string, Record<string, any>>()
   groups = new Map<string, Map<string, Record<string, any>>>()
   /** Unfinished runs. */
-  runs: { function: string; arn: string; version?: string }[] = []
+  runs: { function: string; arn: string; version?: string; status?: string }[] = []
   /** Retention in days by log group. `undefined` means forever. */
   logGroups = new Map<string, number | undefined>()
   writes: string[] = []
@@ -111,6 +111,9 @@ export class FakeAws {
       if (this.roleDelay-- > 0) {
         fail("InvalidParameterValueException", "The role defined for the function cannot be assumed by Lambda.")
       }
+      if (config.DeadLetterConfig?.TargetArn === "") {
+        fail("InvalidParameterValueException", "Invalid dead letter queue ARN: ARNs must start with 'arn:': ")
+      }
       const latest = {
         ...config,
         FunctionArn: `arn:aws:lambda:${REGION}:${ACCOUNT}:function:${config.FunctionName}`,
@@ -150,9 +153,15 @@ export class FakeAws {
       else this.functions.delete(FunctionName)
     },
     // One run per page, to exercise paging.
-    ListDurableExecutionsByFunction: ({ FunctionName, Qualifier, Marker }) => {
+    ListDurableExecutionsByFunction: ({ FunctionName, Qualifier, Statuses, Marker }) => {
+      if (Statuses?.length > 1) fail("InvalidParameterValueException", "Cannot filter by more than one status")
       const index = Number(Marker ?? 0)
-      const all = this.runs.filter((run) => run.function === FunctionName && (!Qualifier || run.version === Qualifier))
+      const all = this.runs.filter(
+        (run) =>
+          run.function === FunctionName &&
+          (!Qualifier || run.version === Qualifier) &&
+          (!Statuses || Statuses.includes(run.status ?? "RUNNING")),
+      )
       return {
         DurableExecutions: all.slice(index, index + 1).map(({ arn }) => ({ DurableExecutionArn: arn })),
         ...(index + 1 < all.length && { NextMarker: String(index + 1) }),

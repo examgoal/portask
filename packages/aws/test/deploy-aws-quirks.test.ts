@@ -111,6 +111,15 @@ describe("deploying functions to an account that has its own ways", () => {
     expect(cloud.queues.get("shop_prod_jobs")!.tags["portask:deleted"]).toBeUndefined()
   })
 
+  it("finds queues that are too new to be listed", async () => {
+    const functions = pick("jobs")
+    await deploy({ functions })
+    cloud.handlers.ListQueues = () => ({})
+    expect(summary((await plan({ functions })).changes)).toEqual([])
+    await (await planDestroy({ target, clients: cloud.clients }, async () => {})).apply()
+    expect([...cloud.queues.keys()]).toEqual(["legacy"])
+  })
+
   it("shortens a queue's visibility timeout only once the slower version is gone", async () => {
     await deploy({ functions: pick("jobs") })
     cloud.writes = []

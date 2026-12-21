@@ -52,6 +52,8 @@ See [Functions or tasks?](https://examgoal.github.io/portask/functions/overview/
 - A failed Lambda update no longer blocks later deploys of that task.
 - `destroy` and `--prune` stop runs that start while a task is being deleted.
 - CommonJS packages that use `__dirname` or `__filename` work.
+- The first error in a new Lambda container no longer costs most of a second, and uploads are smaller. Source maps now cover
+  your own code and leave out the libraries in the bundle.
 - Invalid environment variables are reported before anything changes, and an error names every task that failed.
 - With your own `role` for every task, a deploy needs no access to IAM.
 

@@ -252,7 +252,13 @@ export class Cloud {
     )
     await this.#settled(desired.name)
     await this.retryWhile(isRoleNew, () =>
-      lambda.send(new UpdateFunctionConfigurationCommand(configuration(desired, roleArn))),
+      lambda.send(
+        new UpdateFunctionConfigurationCommand({
+          // An empty ARN removes the one from before. Only an update may have it.
+          DeadLetterConfig: { TargetArn: "" },
+          ...configuration(desired, roleArn),
+        }),
+      ),
     )
     await this.#publish(desired, code, hasAlias)
     await this.#deleteOldVersions(desired)
@@ -373,14 +379,18 @@ export class Cloud {
 
   async unfinishedRuns(name: string): Promise<string[]> {
     const { lambda } = this.clients
-    return allPages(async (Marker) => {
-      const query = { FunctionName: name, Statuses: [...UNFINISHED], ...(Marker && { Marker }) }
-      const page = await orMissing(lambda.send(new ListDurableExecutionsByFunctionCommand(query)))
-      return {
-        items: page?.DurableExecutions?.map(({ DurableExecutionArn }) => DurableExecutionArn!),
-        next: page?.NextMarker,
-      }
-    })
+    // Lambda takes a list of statuses, but refuses more than one.
+    const found = await mapLimit(UNFINISHED, (status) =>
+      allPages(async (Marker) => {
+        const query = { FunctionName: name, Statuses: [status], ...(Marker && { Marker }) }
+        const page = await orMissing(lambda.send(new ListDurableExecutionsByFunctionCommand(query)))
+        return {
+          items: page?.DurableExecutions?.map(({ DurableExecutionArn }) => DurableExecutionArn!),
+          next: page?.NextMarker,
+        }
+      }),
+    )
+    return [...new Set(found.flat())]
   }
 
   /** Lets an AWS service call a function, for one of that service's resources only. */
@@ -674,8 +684,7 @@ function configuration(desired: DesiredFunction, roleArn: string) {
     MemorySize: desired.memory,
     Timeout: desired.timeout,
     Environment: { Variables: desired.environment },
-    // An empty ARN removes it.
-    DeadLetterConfig: { TargetArn: desired.deadLetterArn ?? "" },
+    ...(desired.deadLetterArn && { DeadLetterConfig: { TargetArn: desired.deadLetterArn } }),
     ...(desired.durable && {
       DurableConfig: {
         ExecutionTimeout: desired.durable.executionTimeout,

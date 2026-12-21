@@ -105,7 +105,7 @@ export async function planDeploy(options: DeployOptions, pause?: (ms: number) =>
   const [api, ...others] = await Promise.all([
     planApi(cloud, wanted.http, http?.cors, existing),
     planTopics(cloud, topics, wanted.subscriptions, existing),
-    planQueues(cloud, wanted.queues, wanted.mappings, names, prune),
+    planQueues(cloud, wanted.queues, wanted.mappings, names, existing, prune),
     planRules(cloud, wanted.rules, existing),
   ])
   const parts = join([...others, api])
@@ -191,7 +191,7 @@ export async function planDestroy(
   const existing = new Map(functions.map((item) => [item.name, item]))
   const services = await Promise.all([
     planTopics(cloud, [], [], existing),
-    planQueues(cloud, [], [], new Set(), true),
+    planQueues(cloud, [], [], new Set(), existing, true),
     planRules(cloud, [], existing),
     planApi(cloud, [], undefined, existing),
   ])

@@ -172,6 +172,7 @@ export async function planQueues(
   others: readonly DesiredMapping[],
   /** Names of every function in the project. */
   functions: ReadonlySet<string>,
+  deployed: ReadonlyMap<string, ExistingFunction>,
   prune: boolean,
 ): Promise<Part> {
   const { target } = cloud
@@ -199,8 +200,14 @@ export async function planQueues(
   }
 
   const needed = queues.length + others.length > 0
+  // A queue has the name of its function, so these are the ones that could be there.
+  const leaving = [...deployed.values()].filter(({ name, durable }) => !durable && !functions.has(name))
+  const names = [
+    ...wanted.flatMap(({ name, dead }) => [name, dead]),
+    ...leaving.flatMap(({ name }) => [name, deadLetterName(name)]),
+  ]
   const [found, mappings] = await Promise.all([
-    ifAllowed(queues.length > 0, () => readQueues(cloud), []),
+    ifAllowed(queues.length > 0, () => readQueues(cloud, names), []),
     ifAllowed(needed, () => cloud.listMappings(), []),
     mapLimit(others, (link) => checkVisibility(cloud, link)),
   ])
@@ -302,15 +309,21 @@ interface ExistingQueue {
   deletedAt: number
 }
 
-async function readQueues({ clients: { sqs }, target }: Cloud): Promise<ExistingQueue[]> {
-  const urls = await allPages(async (NextToken) => {
+/** Finds the queues with our prefix. SQS lists new ones only after minutes, so `names` are looked up too. */
+async function readQueues({ clients: { sqs }, target }: Cloud, names: readonly string[]): Promise<ExistingQueue[]> {
+  const listed = await allPages(async (NextToken) => {
     const QueueNamePrefix = resourcePrefix(target)
     const page = await sqs.send(
       new ListQueuesCommand({ QueueNamePrefix, MaxResults: 1_000, ...(NextToken && { NextToken }) }),
     )
     return { items: page.QueueUrls, next: page.NextToken }
   })
-  const found = await mapLimit(urls, async (QueueUrl) => {
+  const known = new Set(listed.map((url) => url.split("/").at(-1)))
+  const unlisted = await mapLimit(
+    names.filter((name) => !known.has(name)),
+    async (QueueName) => (await orMissing(sqs.send(new GetQueueUrlCommand({ QueueName }))))?.QueueUrl ?? [],
+  )
+  const found = await mapLimit([...listed, ...unlisted.flat()], async (QueueUrl) => {
     const [attributes, tags] = await Promise.all([
       orMissing(sqs.send(new GetQueueAttributesCommand({ QueueUrl, AttributeNames: ["All"] }))),
       orMissing(sqs.send(new ListQueueTagsCommand({ QueueUrl }))),

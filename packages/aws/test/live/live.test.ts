@@ -72,7 +72,10 @@ afterAll(async () => {
   for (const definition of Object.values(tasks)) {
     if (!isTask(definition) && !isFunction(definition)) continue
     const logGroupName = `/aws/lambda/${functionName(target, definition.id)}`
-    await logs.send(new DeleteLogGroupCommand({ logGroupName }))
+    await logs.send(new DeleteLogGroupCommand({ logGroupName })).catch((error) => {
+      // The deploy stopped before it made this one.
+      if (error.name !== "ResourceNotFoundException") throw error
+    })
   }
 })
 

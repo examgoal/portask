@@ -274,7 +274,8 @@ describe("destroy", () => {
 
   it("stops unfinished runs, which would keep their function alive", async () => {
     await deploy(both)
-    cloud.runs = [1, 2, 3].map((n) => ({ function: "shop_prod_hello", arn: `run-${n}` }))
+    const statuses = ["RUNNING", "RUNNING", "PAUSED"]
+    cloud.runs = statuses.map((status, n) => ({ function: "shop_prod_hello", arn: `run-${n}`, status }))
     await (await destroyPlan()).apply()
     expect(cloud.runs).toEqual([])
     expect(cloud.functions.size).toBe(0)

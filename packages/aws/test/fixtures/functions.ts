@@ -9,6 +9,13 @@ export const getOrder = http({
 })
 export const getOrderRenamed = http({ id: "get-order", route: "GET /orders/{order}", run: ({ params }) => params })
 export const getOrderMoved = http({ id: "get-order", route: "GET /v2/orders/{id}", run: ({ params }) => params })
+export const broken = http({
+  id: "broken",
+  route: "GET /broken",
+  run: () => {
+    throw new Error("broken")
+  },
+})
 export const rest = http({ id: "rest", route: "*", run: () => new Response("?", { status: 404 }) })
 export const receipt = subscribe({ id: "receipt", topic: paid, run: () => {} })
 export const jobs = queue({

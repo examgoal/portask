@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -94,29 +94,49 @@ describe("deploying functions", () => {
     })
   })
 
-  it("uploads a bundle that runs by itself", async () => {
-    await deploy({ functions: pick("getOrder") })
-    const files = unzipSync(cloud.functions.get("shop_prod_get-order")!.latest.zip)
+  /** Runs what was uploaded in a process of its own. */
+  const runBundle = async (name: string, event: object) => {
+    const { zip, Environment } = cloud.functions.get(`shop_prod_${name}`)!.latest
+    const files = unzipSync(zip)
     const folder = await mkdtemp(path.join(tmpdir(), "portask-bundle-"))
     try {
       for (const [name, content] of Object.entries(files)) await writeFile(path.join(folder, name), content)
-      const event = {
-        rawPath: "/orders/7",
-        rawQueryString: "a=1",
-        pathParameters: { id: "7" },
-        headers: {},
-        requestContext: { domainName: "api.example", http: { method: "GET" } },
-        isBase64Encoded: false,
-      }
-      const { stdout } = await promisify(execFile)(process.execPath, [
+      const args = [
         path.join(import.meta.dirname, "fixtures/run-function.mjs"),
         pathToFileURL(path.join(folder, "index.mjs")).href,
         JSON.stringify(event),
-      ])
-      expect(JSON.parse(stdout)).toMatchObject({ statusCode: 200, body: '{"id":"7","a":"1"}' })
+      ]
+      const env = { ...process.env, ...Environment.Variables }
+      const { stdout, stderr } = await promisify(execFile)(process.execPath, args, { env })
+      return { answer: JSON.parse(stdout), stderr, sourceMap: files["index.mjs.map"]! }
     } finally {
       await rm(folder, { recursive: true, force: true })
     }
+  }
+  const request = {
+    rawPath: "/orders/7",
+    rawQueryString: "a=1",
+    pathParameters: { id: "7" },
+    headers: {},
+    requestContext: { domainName: "api.example", http: { method: "GET" } },
+    isBase64Encoded: false,
+  }
+
+  it("uploads a bundle that runs by itself", async () => {
+    await deploy({ functions: pick("getOrder") })
+    const { answer } = await runBundle("get-order", request)
+    expect(answer).toMatchObject({ statusCode: 200, body: '{"id":"7","a":"1"}' })
+  })
+
+  it("shows where in the project's code an error comes from, without a slow source map", async () => {
+    await deploy({ functions: pick("broken") })
+    const { answer, stderr, sourceMap } = await runBundle("broken", request)
+    expect(answer).toMatchObject({ statusCode: 500 })
+    const { stack } = JSON.parse(stderr).data.error
+    const lines = (await readFile(file, "utf8")).split("\n")
+    expect(stack).toContain(`fixtures/functions.ts:${lines.findIndex((line) => line.includes('Error("broken")')) + 1}:`)
+    // The AWS SDK alone would make it five times as large.
+    expect(sourceMap.byteLength).toBeLessThan(500_000)
   })
 
   it("gives the role what the project needs and nothing more", async () => {
