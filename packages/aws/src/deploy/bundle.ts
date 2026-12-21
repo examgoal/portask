@@ -48,9 +48,13 @@ export async function bundleTask({ file, exportName }: TaskSource, target: Targe
     sourcemap: "linked",
     sourcesContent: false,
     logLevel: "silent",
-    // CommonJS packages call require(), which ES modules don't have.
+    // CommonJS packages use names that ES modules don't have. `var` allows code to define its own.
     banner: {
-      js: `import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);`,
+      js: [
+        `import { createRequire as __createRequire } from "node:module";`,
+        `const require = __createRequire(import.meta.url);`,
+        `var __filename = import.meta.filename, __dirname = import.meta.dirname;`,
+      ].join(" "),
     },
   }).catch((error) => {
     throw describeFailure(error, root)

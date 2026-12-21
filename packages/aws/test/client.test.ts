@@ -152,6 +152,14 @@ describe("aws client", () => {
     expect(await client.runs.get("add/abc")).toMatchObject({ error: { name: "Runtime.ExitError", message: "exited" } })
   })
 
+  it("says when an event was already answered or came too late", async () => {
+    const { lambda } = fakeLambda({ SendDurableExecutionCallbackSuccess: failWith("CallbackTimeoutException") })
+    const answer = event({ id: "e", schema: unchecked<number>() })
+    const answered = createClient(aws({ ...target, lambda })).events.complete(answer, "t", 1)
+    await expect(answered).rejects.toThrow(NotFoundError)
+    await expect(answered).rejects.toThrow("no longer waiting")
+  })
+
   it("translates Lambda's errors", async () => {
     const { lambda } = fakeLambda({
       Invoke: failWith("DurableExecutionAlreadyStartedException"),

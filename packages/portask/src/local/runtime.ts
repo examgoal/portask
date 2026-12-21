@@ -194,8 +194,7 @@ export class LocalRuntime implements ClientTransport {
     // Something may have become ready between suspending and getting here.
     const now = this.#clock.now()
     const ready = [...this.#recordsOf(run.id).values()].some(
-      ({ status, type, wakeAt, arrived, notified }) =>
-        status === "waiting" && ((arrived && (type === "call" || notified)) || (wakeAt !== undefined && wakeAt <= now)),
+      ({ status, wakeAt, arrived }) => status === "waiting" && (arrived || (wakeAt !== undefined && wakeAt <= now)),
     )
     if (ready) this.#invoke(run.id)
     else this.#arm(run.id)
@@ -228,6 +227,7 @@ export class LocalRuntime implements ClientTransport {
   }
 
   #arrive(record: OperationRecord, arrived: NonNullable<OperationRecord["arrived"]>): void {
+    if (record.endedAt !== undefined) return
     record.arrived = arrived
     this.#store.putOperation(record)
     this.#changed(record.runId)
@@ -240,7 +240,7 @@ export class LocalRuntime implements ClientTransport {
     const running = this.#run(stored.runId).status === "running"
     const record = running ? this.#recordsOf(stored.runId).get(stored.id)! : stored
     if (!running || record.endedAt !== undefined || record.arrived) {
-      throw new PortaskError(`Event "${stored.eventId}" is no longer waiting: it was completed, failed or timed out`)
+      throw new NotFoundError(`Event "${stored.eventId}" is no longer waiting: it was completed, failed or timed out`)
     }
     return record
   }

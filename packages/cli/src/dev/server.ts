@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import path from "node:path"
 import { type AnyEvent, PortaskError } from "portask"
-import { decode, parse, type SerializedError, serializeError } from "portask/adapter"
+import { decode, type Json, parse, type SerializedError, serializeError } from "portask/adapter"
 import type { LocalRuntime, LocalStore } from "portask/local"
 
 const HOST = "127.0.0.1"
@@ -101,7 +101,10 @@ export async function startServer(deps: DevServerDeps, port: number, strictPort:
       case "POST /api/start": {
         const { taskId, payload, idempotencyKey, check } = await readBody(request)
         const schema = runtime.tasks.find((task) => task.id === taskId)?.input
-        if (check && schema) await parse(schema, decode(payload.input ?? null), `input for task "${taskId}"`)
+        // The input of a scheduled run comes from the task's schedule.
+        if (check && schema && !payload.scheduledAt) {
+          await parse(schema, decodeOptional(payload.input), `input for task "${taskId}"`)
+        }
         return ok(response, await runtime.start({ taskId, payload, ...(idempotencyKey && { idempotencyKey }) }))
       }
       case "POST /api/cancel":
@@ -110,7 +113,7 @@ export async function startServer(deps: DevServerDeps, port: number, strictPort:
         const { token, payload, check } = await readBody(request)
         const id = store.findOperationByToken(token)?.eventId
         const event = deps.events().find((candidate) => candidate.id === id)
-        if (check && event) await parse(event.schema, decode(payload ?? null), `payload for event "${id}"`)
+        if (check && event) await parse(event.schema, decodeOptional(payload), `payload for event "${id}"`)
         return ok(response, await runtime.completeEvent(token, payload ?? null))
       }
       case "POST /api/events/fail": {
@@ -184,6 +187,9 @@ async function sendAsset(response: ServerResponse, root: string, pathname: strin
   })
   response.end(content)
 }
+
+/** Leaving a value out means `undefined`, which is not the same as sending `null`. */
+const decodeOptional = (json: Json | undefined): unknown => (json === undefined ? undefined : decode(json))
 
 const ok = (response: ServerResponse, data: unknown): void => send(response, 200, { data: data ?? null })
 

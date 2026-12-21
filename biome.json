@@ -27,5 +27,24 @@
         "noConfusingVoidType": "off"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["**/*.astro"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noUnusedVariables": "off",
+            "noUnusedImports": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["website/src/content/**", "skills/**", ".changeset/*.md"],
+      "formatter": {
+        "enabled": false
+      }
+    }
+  ]
 }

@@ -1,6 +1,6 @@
 import type { Json } from "../codec.ts"
 import type { Logger } from "../context.ts"
-import type { SerializedError } from "../errors.ts"
+import { SerializationError, type SerializedError } from "../errors.ts"
 import type { ResolvedRetryPolicy } from "../retry.ts"
 import type { AnyTask } from "../task.ts"
 
@@ -28,6 +28,11 @@ export interface DurableEngine {
   call(op: CallOperation): Promise<Json>
   event(op: EventOperation): Promise<Json>
   fanOut(op: FanOutOperation): Promise<Json[]>
+  /**
+   * Called when the task function, or the branch this engine belongs to, returns. An engine that can
+   * tell throws a `NonDeterminismError` if a replay left out operations that are on record.
+   */
+  finish?(): void
 }
 
 export interface Operation {
@@ -43,6 +48,12 @@ export interface StepAttempt {
   /** Aborted when the platform stops the invocation. */
   readonly signal: AbortSignal
   readonly log: Logger
+  /** Set if the platform can't let the attempt run for as long as it likes. */
+  readonly timeLimit?: {
+    readonly ms: number
+    /** What the limit is and what to do about it. Follows the step's name in the error. */
+    readonly reason: string
+  }
 }
 
 export interface StepOperation extends Operation {
@@ -112,8 +123,14 @@ export class OperationError extends Error {
 
 /** Reads a run's payload. Plain JSON without an envelope, such as a console test event, is the input itself. */
 export function readEnvelope(payload: unknown): Envelope {
-  if (typeof payload === "object" && payload !== null && (payload as Partial<Envelope>).portask === 1) {
-    return payload as Envelope
+  if (typeof payload === "object" && payload !== null) {
+    const { portask: version } = payload as { portask?: unknown }
+    if (version === 1) return payload as Envelope
+    if (typeof version === "number") {
+      throw new SerializationError(
+        "This run was started by a newer version of portask than the one the task was deployed with. Deploy the task again.",
+      )
+    }
   }
   return payload === undefined || payload === null ? { portask: 1 } : { portask: 1, input: payload as Json }
 }

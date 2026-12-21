@@ -2,6 +2,9 @@
 
 Typed, durable background tasks for TypeScript. Write a task once, run it on your own cloud account.
 
+**[Documentation](https://examgoal.github.io/portask/)** · [Quickstart](https://examgoal.github.io/portask/start/quickstart/) ·
+[Recipes](https://examgoal.github.io/portask/recipes/approval/) · [For AI agents](https://examgoal.github.io/portask/project/ai-agents/)
+
 ```ts
 import { event, task } from "portask"
 import { z } from "zod"
@@ -14,7 +17,7 @@ export const onboard = task({
   run: async ({ userId }, ctx) => {
     const user = await ctx.step("load user", () => db.users.get(userId))
 
-    await ctx.sleep("cool off", "3d") // costs nothing while it waits
+    await ctx.sleep("cool off", "3d") // no compute runs while it waits
 
     const { ok } = await ctx.waitForEvent("manager", approval, {
       timeout: "7d",
@@ -35,8 +38,8 @@ export const onboard = task({
 - **Portable.** Tasks don't import anything from a cloud. AWS Lambda works today, and Cloudflare Workflows is next.
 
 > [!WARNING]
-> portask is new and has no production use behind it. Deploying has been tested on a real AWS account, but only briefly.
-> See [what has been tested](docs/deploy-aws.md#what-has-been-tested).
+> portask is new, and we don't know of anyone who runs it in production yet. See
+> [what has been tested](https://examgoal.github.io/portask/project/status/) before you rely on it.
 
 ## Get started
 
@@ -84,16 +87,27 @@ Each task becomes one Lambda function in your account. Runs that have started fi
 ## The one rule
 
 A task is re-run from the top each time it resumes, and finished steps return their recorded result. So **anything with
-a side effect, or that gives a different answer each time, goes in `ctx.step`**. [How it works](docs/how-it-works.md)
+a side effect, or that gives a different answer each time, goes in `ctx.step`**. [How it works](https://examgoal.github.io/portask/start/how-it-works/)
 explains why and what to look out for.
+
+## Teach your AI agent
+
+portask comes with [skills](https://examgoal.github.io/portask/project/ai-agents/) that teach coding agents the rules of durable tasks:
+
+```sh
+npx skills add examgoal/portask
+```
+
+In Claude Code: `/plugin install portask --marketplace examgoal/portask`
 
 ## Learn more
 
-- [Guide](docs/guide.md): steps, retries, events, schedules, parallel work, errors and the client
-- [How it works](docs/how-it-works.md): replay and its rules
-- [Testing](docs/testing.md): test week-long tasks in milliseconds
-- [Deploying to AWS](docs/deploy-aws.md): settings, permissions and limits
-- [Writing an adapter](docs/adapters.md): bring portask to another platform
+- [Write tasks](https://examgoal.github.io/portask/write/tasks/): steps, retries, events, schedules, parallel work and errors
+- [Test them](https://examgoal.github.io/portask/write/testing/): week-long tasks in milliseconds
+- [Run in production](https://examgoal.github.io/portask/operate/deploy/): deploys, permissions, alerts, limits and a
+  [checklist](https://examgoal.github.io/portask/operate/checklist/)
+- [Reference](https://examgoal.github.io/portask/reference/task/)
+- [Write an adapter](https://examgoal.github.io/portask/project/adapters/): bring portask to another platform
 - [Example project](examples/basic)
 
 | Package                        | What it is                                                 |
@@ -104,8 +118,8 @@ explains why and what to look out for.
 
 ## Not there yet
 
-Cloudflare Workers, a hosted dashboard, delayed and batch triggers, and limits on how many runs of a task are active at
-once. [Contributions](CONTRIBUTING.md) are welcome.
+Cloudflare Workers, a dashboard for deployed tasks, and limits on how many runs of a task are active at once. The
+[status page](https://examgoal.github.io/portask/project/status/) has the details. [Contributions](CONTRIBUTING.md) are welcome.
 
 ## License
 

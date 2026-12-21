@@ -1,11 +1,14 @@
+import { runInNewContext } from "node:vm"
 import { describe, expect, it } from "vitest"
 import { z } from "zod"
+import { readEnvelope } from "../src/adapter/engine.ts"
 import { decode, encode, type Json } from "../src/codec.ts"
 import { parseCron } from "../src/cron.ts"
 import { type Duration, durationToMs, formatMs } from "../src/duration.ts"
 import {
   deserializeError,
   NonRetryableError,
+  PortaskError,
   RetryAfterError,
   StepFailedError,
   serializeError,
@@ -34,6 +37,32 @@ describe("codec", () => {
   it("leaves plain JSON as it is, so payloads stay readable", () => {
     const value = { to: "a@b.c", tags: ["x"] }
     expect(encode(value)).toEqual(value)
+  })
+
+  // Runs can stay in progress for a year, so what earlier versions wrote has to stay readable.
+  it("reads the format that 0.1 wrote", () => {
+    const stored = {
+      date: { $portask: "date", v: "2026-01-02T03:04:05.678Z" },
+      map: { $portask: "map", v: [["a", { $portask: "set", v: [1, 2] }]] },
+      big: { $portask: "bigint", v: "12345678901234567890" },
+      bytes: { $portask: "bytes", v: "AH//" },
+      list: [{ $portask: "undefined" }, null, { $portask: "number", v: "NaN" }, { $portask: "number", v: "-0" }],
+      tagged: { $portask: "object", v: { $portask: "mine" } },
+    }
+    const value = {
+      date: new Date("2026-01-02T03:04:05.678Z"),
+      map: new Map([["a", new Set([1, 2])]]),
+      big: 12345678901234567890n,
+      bytes: new Uint8Array([0, 127, 255]),
+      list: [undefined, null, Number.NaN, -0],
+      tagged: { $portask: "mine" },
+    }
+    expect(decode(stored)).toStrictEqual(value)
+    expect(encode(value)).toStrictEqual(stored)
+    expect(() => decode({ $portask: "later" })).toThrow("newer version")
+    expect(readEnvelope({ portask: 1, input: 5 })).toEqual({ portask: 1, input: 5 })
+    expect(readEnvelope({ any: "json" })).toEqual({ portask: 1, input: { any: "json" } })
+    expect(() => readEnvelope({ portask: 2, input: 5 })).toThrow("newer version")
   })
 
   it("does not let __proto__ keys change a prototype", () => {
@@ -101,6 +130,11 @@ describe("retries", () => {
     expect(resolveRetry(false, { maxAttempts: 4 }).maxAttempts).toBe(4)
   })
 
+  it("ignores a retryAfter that is not a duration", () => {
+    const error = new RetryAfterError("busy", { retryAfter: `${Number("tomorrow")}s` })
+    expect(nextRetryDelay(resolveRetry({ jitter: false }), error, 1)).toBe(1_000)
+  })
+
   it("lets errors decide", () => {
     const policy = resolveRetry()
     expect(nextRetryDelay(policy, new NonRetryableError("no"), 1)).toBeNull()
@@ -123,6 +157,32 @@ describe("errors", () => {
     const loop = new Error("loop")
     loop.cause = loop
     expect(() => JSON.stringify(serializeError(loop))).not.toThrow()
+  })
+
+  it("describe themselves when they have no message", () => {
+    const refused = Object.assign(new AggregateError([new Error("connect ECONNREFUSED ::1:9")]), {
+      code: "ECONNREFUSED",
+    })
+    expect(serializeError(refused)).toMatchObject({
+      message: "connect ECONNREFUSED ::1:9",
+      data: { code: "ECONNREFUSED" },
+    })
+    const foreign = runInNewContext('new TypeError("from another realm")')
+    expect(serializeError(foreign)).toMatchObject({ name: "TypeError", message: "from another realm" })
+  })
+
+  it("stay small, and keep the stack below a long message", () => {
+    const stored = serializeError(new Error("x".repeat(1_000_000), { cause: new Error("y".repeat(1_000_000)) }))
+    expect(stored.message).toMatch(/^x{8000}… \(992000 more characters\)$/)
+    expect(stored.stack).toContain("values.test.ts")
+    expect(JSON.stringify(stored).length).toBeLessThan(100_000)
+  })
+
+  it("get their class back, whichever portask error they are", () => {
+    const again = deserializeError(serializeError(new RetryAfterError("busy", { retryAfter: "5s" })))
+    expect(again).toBeInstanceOf(RetryAfterError)
+    expect(again).toMatchObject({ retryAfter: "5s" })
+    expect(deserializeError({ name: "PortaskError", message: "The run was cancelled" })).toBeInstanceOf(PortaskError)
   })
 
   it("list every validation issue", () => {

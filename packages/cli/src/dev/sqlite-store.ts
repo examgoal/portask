@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite"
 import type { LocalStore, LogLine, OperationRecord, RunFilter, RunState } from "portask/local"
 import { UserError } from "../errors.ts"
 
-const SCHEMA_VERSION = 1
+const SCHEMA_VERSION = 2
 
 /** Keeps dev runs in a file, so they survive restarts of `portask dev`. */
 export class SqliteStore implements LocalStore {
@@ -18,8 +18,11 @@ export class SqliteStore implements LocalStore {
       this.#db.exec("PRAGMA synchronous = NORMAL; BEGIN IMMEDIATE; COMMIT;")
     } catch (error) {
       this.#db.close()
-      if (!/locked/.test((error as Error).message)) throw error
-      throw new UserError("Another `portask dev` is already running in this project")
+      const { message } = error as Error
+      if (/locked/.test(message)) throw new UserError("Another `portask dev` is already running in this project")
+      throw new UserError(
+        `Can't read ${file}: ${message}. It only holds local runs, so you can delete it to start over.`,
+      )
     }
     const { user_version: version } = this.#db.prepare("PRAGMA user_version").get() as { user_version: number }
     if (version !== SCHEMA_VERSION) {

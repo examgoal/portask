@@ -12,7 +12,7 @@ export const MAX_ENCODED_BYTES = 1_000_000
 const TAG = "$portask"
 
 /**
- * Encodes a value as JSON without losing `Date`, `Map`, `Set`, `bigint`, `Uint8Array`,
+ * Encodes a value as JSON without losing `Date`, `Map`, `Set`, `bigint`, `Uint8Array`, `Buffer`,
  * `undefined` or non-finite numbers. Anything else that JSON would mangle is rejected.
  */
 export function encode(value: unknown, what = "value"): Json {
@@ -86,7 +86,7 @@ function encodeObject(value: object, what: string, path: string, seen: Set<objec
   }
   if (value instanceof Uint8Array) {
     return {
-      [TAG]: "bytes",
+      [TAG]: Buffer.isBuffer(value) ? "buffer" : "bytes",
       v: Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString("base64"),
     }
   }
@@ -126,6 +126,8 @@ export function decode(json: Json): unknown {
         return new Set((v as Json[]).map(decode))
       case "bytes":
         return new Uint8Array(Buffer.from(v as string, "base64"))
+      case "buffer":
+        return Buffer.from(v as string, "base64")
       case "object":
         return decodeEntries(v as { [key: string]: Json })
       default:

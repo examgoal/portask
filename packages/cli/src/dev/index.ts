@@ -4,7 +4,9 @@ import { fileURLToPath } from "node:url"
 import { watch } from "chokidar"
 import { Cron } from "croner"
 import { type AnyTask, DEFAULT_DEV_PORT } from "portask"
+import { parseCron } from "portask/adapter"
 import type { LocalRuntime, LogLine, RunState } from "portask/local"
+import { UserError } from "../errors.ts"
 import { cleanBuilds, importLocalEngine, type LoadedTasks, loadTasks, type Project, WORK_DIR } from "../project.ts"
 import { type Overview, startServer } from "./server.ts"
 import { SqliteStore } from "./sqlite-store.ts"
@@ -20,6 +22,8 @@ export interface DevOptions {
   onLog?: (line: LogLine) => void
   onLoad?: (tasks: LoadedTasks) => void
   onLoadError?: (error: Error) => void
+  /** Something changed that only a restart picks up. */
+  onStale?: (file: string) => void
 }
 
 export interface DevSession {
@@ -36,6 +40,23 @@ const ADDRESS_FILE = "dev-url"
 export async function devUrl(root: string): Promise<string> {
   const saved = await readFile(path.join(root, WORK_DIR, ADDRESS_FILE), "utf8").catch(() => undefined)
   return process.env.PORTASK_DEV_URL ?? saved ?? `http://127.0.0.1:${DEFAULT_DEV_PORT}`
+}
+
+/** Like {@link devUrl}, but makes sure that this project's dev server is what answers there. */
+export async function findDevServer({ root, config }: Project): Promise<string> {
+  const url = await devUrl(root)
+  let app: unknown
+  try {
+    const response = await fetch(new URL("/api/overview", url))
+    app = ((await response.json()) as { data?: Partial<Overview> }).data?.app
+  } catch (cause) {
+    throw new UserError(`Can't reach the dev server at ${url}. Is "portask dev" running?`, { cause })
+  }
+  if (app === config.app) return url
+  throw new UserError(
+    `${typeof app === "string" ? `The dev server of "${app}"` : "Another program"} is listening at ${url}. ` +
+      `Start "portask dev" in this project first.`,
+  )
 }
 
 /** Runs a project's tasks locally: engine, schedules, HTTP API and dashboard. */
@@ -90,19 +111,26 @@ export async function startDev(options: DevOptions): Promise<DevSession> {
     throw error
   })
   const addressFile = path.join(project.root, WORK_DIR, ADDRESS_FILE)
-  await writeFile(addressFile, server.url)
 
   const schedule = () => {
     for (const cron of crons.values()) cron.stop()
     crons = options.schedules === false ? new Map() : scheduleTasks(runtime)
   }
-  schedule()
+  try {
+    schedule()
+    await writeFile(addressFile, server.url)
+  } catch (error) {
+    await server.close()
+    store.close()
+    throw error
+  }
 
   const reload = async () => {
     try {
       loaded = await loadTasks(project)
       runtime.setTasks(loaded.tasks.map(({ task }) => task))
       loadError = undefined
+      watcher?.add(loaded.sources)
       schedule()
       options.onLoad?.(loaded)
     } catch (error) {
@@ -111,7 +139,11 @@ export async function startDev(options: DevOptions): Promise<DevSession> {
     }
     server.notify()
   }
-  const watcher = options.watch === false ? undefined : watchSources(project.root, reload)
+  const isSource = (file: string, event: string) =>
+    loadError !== undefined || loaded.sources.includes(file) || (event !== "change" && /\.[cm]?[jt]sx?$/.test(file))
+  const watcher = options.watch === false ? undefined : watchSources(project, isSource, reload, options.onStale)
+  // Sources can be outside the project, in another package of the workspace.
+  watcher?.add(loaded.sources)
 
   options.onLoad?.(loaded)
   const resumed = runtime.resume()
@@ -142,21 +174,36 @@ function scheduleTasks(runtime: LocalRuntime): Map<string, Cron> {
       .filter((task) => task.schedule)
       .map((task) => [
         task.id,
-        new Cron(task.schedule!.cron, { timezone: task.schedule!.timezone, mode: "5-part" }, start(task)),
+        new Cron(expandCron(task.schedule!.cron), { timezone: task.schedule!.timezone, mode: "5-part" }, start(task)),
       ]),
   )
 }
 
-function watchSources(root: string, reload: () => Promise<void>) {
+/** Spells out ranges and steps, which not every cron library reads in the same way. */
+function expandCron(expression: string): string {
+  const { minute, hour, dayOfMonth, month, dayOfWeek } = parseCron(expression)
+  const field = (values: number[], all: number) => (values.length === all ? "*" : values.join(","))
+  return [field(minute, 60), field(hour, 24), field(dayOfMonth, 31), field(month, 12), field(dayOfWeek, 7)].join(" ")
+}
+
+function watchSources(
+  { root, file: configFile }: Project,
+  isSource: (file: string, event: string) => boolean,
+  reload: () => Promise<void>,
+  onStale: ((file: string) => void) | undefined,
+) {
   let timer: NodeJS.Timeout | undefined
   let queue = Promise.resolve()
+  const envFile = path.join(root, ".env")
   const ignored = (file: string) =>
+    file !== envFile &&
     path
       .relative(root, file)
       .split(path.sep)
       .some((part) => part === "node_modules" || part === "dist" || (part.startsWith(".") && part !== ".."))
-  return watch(root, { ignored, ignoreInitial: true }).on("all", (_event, file) => {
-    if (!/\.([cm]?[jt]sx?|json)$/.test(file)) return
+  return watch(root, { ignored, ignoreInitial: true }).on("all", (event, file) => {
+    if (file === envFile || file === configFile) return onStale?.(path.basename(file))
+    if (!isSource(file, event)) return
     clearTimeout(timer)
     timer = setTimeout(() => (queue = queue.then(reload)), 120)
   })

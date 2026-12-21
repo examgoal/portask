@@ -9,6 +9,9 @@ process.emitWarning = ((warning: string | Error, ...rest: unknown[]) => {
 process.setSourceMapsEnabled(true)
 
 const { main } = await import("./main.ts")
-process.exitCode = await main(process.argv.slice(2))
+const code = await main(process.argv.slice(2))
+// A task file may have opened a timer or a connection when it was loaded, which would keep the process alive.
+for (const stream of [process.stdout, process.stderr]) await new Promise((resolve) => stream.write("", resolve))
+process.exit(code)
 
 export {}

@@ -110,6 +110,41 @@ describe("dev server", () => {
     await until(async () => (await session.runtime.get(runId)).status === "completed")
   })
 
+  it("starts an optional input, or a scheduled run, without a value", async () => {
+    await project.write(
+      "src/tasks/all.ts",
+      `import { task } from "portask"
+import { z } from "zod"
+export const maybe = task({ id: "maybe", input: z.string().optional(), run: async (text) => text ?? "nothing" })
+export const report = task({
+  id: "report",
+  input: z.object({ day: z.date() }),
+  schedule: { cron: "5/15 * * * *", input: ({ scheduledAt }) => ({ day: scheduledAt }) },
+  run: async ({ day }) => day.getTime(),
+})`,
+    )
+    const { session } = await start()
+    const json = { "content-type": "application/json" }
+    const run = async (taskId: string, payload: unknown) => {
+      const { status, body } = await send("/api/start", json, { taskId, payload, check: true })
+      expect(status).toBe(200)
+      const { runId } = JSON.parse(body).data
+      await until(async () => (await session.runtime.get(runId)).status !== "running")
+      return session.runtime.get(runId)
+    }
+    expect(await run("maybe", { portask: 1 })).toMatchObject({ output: "nothing" })
+    expect(await run("report", { portask: 1, scheduledAt: new Date(5).toISOString() })).toMatchObject({ output: 5 })
+    // Croner alone would refuse "5/15".
+    const { data } = await (await fetch(`${session.url}/api/overview`)).json()
+    const next = new Date(data.tasks.find((task: any) => task.id === "report").schedule.nextAt)
+    expect([5, 20, 35, 50]).toContain(next.getUTCMinutes())
+  })
+
+  it("explains a database it can't read", async () => {
+    await project.write(".portask/dev.db", "this is not a database, but it is long enough to look like one ".repeat(20))
+    await expect(start()).rejects.toThrow("so you can delete it to start over")
+  })
+
   it("only answers this machine's own pages", async () => {
     await start()
     const json = { "content-type": "application/json" }
@@ -150,7 +185,13 @@ describe("dev server", () => {
   it("reloads changed tasks and keeps the last good version when they break", async () => {
     let loads = 0
     const errors: string[] = []
-    await start({ watch: true, onLoad: () => loads++, onLoadError: (error) => errors.push(error.message) })
+    const stale: string[] = []
+    await start({
+      watch: true,
+      onStale: (file) => stale.push(file),
+      onLoad: () => loads++,
+      onLoadError: (error) => errors.push(error.message),
+    })
     const overview = async () => (await (await fetch(`${session!.url}/api/overview`)).json()).data
     const nightly = (await overview()).tasks.find((task: any) => task.id === "nightly")
     expect(nightly.schedule.nextAt).toBeGreaterThan(Date.now())
@@ -166,5 +207,14 @@ describe("dev server", () => {
     await until(() => loads > 1)
     expect((await overview()).tasks).toHaveLength(5)
     expect((await overview()).loadError).toBeUndefined()
+
+    // What a step writes is not a source, so it must not interrupt anything.
+    const before = loads
+    await project.write("src/data.json", "{}")
+    await project.write("portask.config.ts", `${config}// changed`)
+    await until(() => stale.length > 0)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(stale).toEqual(["portask.config.ts"])
+    expect(loads).toBe(before)
   })
 })

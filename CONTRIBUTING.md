@@ -24,17 +24,26 @@ You need Node 22.13 or newer. Rebuild after changing `packages/portask`, or the 
 | `packages/aws/src/runtime`         | The Lambda engine                                                                  |
 | `packages/aws/src/deploy`          | Bundling, and comparing a project with what is deployed                            |
 | `packages/cli`                     | Commands, the dev server and the dashboard                                         |
+| `website`                          | The documentation. `pnpm --filter website dev` shows it while you write            |
+| `skills`                           | Instructions for AI agents, which the `portask` package contains too               |
 
 ## Guidelines
 
 - A change in behaviour that a task can notice needs a conformance case, so that every platform agrees.
 - A change to types needs a case in `packages/portask/test/types.test-d.ts`. Errors in users' editors are part of the API.
 - Tests never touch a real cloud account. `vitest.no-aws.ts` hides your credentials from them.
+- A change that users notice also changes `website` and, if it affects how tasks are written, `skills`.
+  `pnpm check:docs` type-checks every code sample in them.
+- What runs record has to stay readable. Runs can last a year, so don't change what `encode`, `serializeError` or the
+  `Envelope` write without a test that reads the old form.
 - Run `pnpm changeset` to describe a change that users will notice.
 
 ## Trying it on AWS
 
-Findings from real accounts are especially useful. What has [not been tried yet](docs/deploy-aws.md#what-has-been-tested)
+`pnpm test:aws` deploys a throwaway stage to the account that you are signed in to, runs real tasks and deletes everything
+again. It takes a few minutes and costs less than a cent. Run it before a release that changes `packages/aws`.
+
+Findings from real accounts are especially useful. What has [not been tried yet](https://examgoal.github.io/portask/project/status/)
 is a good start. `portask destroy --stage <name>` cleans up.
 
 ## Releasing

@@ -9,12 +9,16 @@ export type SchemaInput<S> = S extends Schema ? StandardSchemaV1.InferInput<S> :
 /** What the task receives, after defaults and transforms. */
 export type SchemaOutput<S> = S extends Schema ? StandardSchemaV1.InferOutput<S> : void
 
+const UNCHECKED = "portask"
+
 /** A schema that gives a type without checking anything at run time. */
 export function unchecked<T>(): Schema<T, T> {
   return {
-    "~standard": { version: 1, vendor: "portask", validate: (value) => ({ value: value as T }) },
+    "~standard": { version: 1, vendor: UNCHECKED, validate: (value) => ({ value: value as T }) },
   }
 }
+
+export const isUnchecked = (schema: Schema): boolean => schema["~standard"].vendor === UNCHECKED
 
 /** Parses a value, throwing a {@link ValidationError} that lists every issue. */
 export async function parse<S extends Schema>(schema: S, value: unknown, what: string): Promise<SchemaOutput<S>> {

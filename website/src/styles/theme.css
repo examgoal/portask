@@ -1,0 +1,73 @@
+/* The palette of the local dashboard, so that both read as one product. */
+:root {
+  --sl-color-accent-low: #12301f;
+  --sl-color-accent: #2f9e68;
+  --sl-color-accent-high: #8fdcb4;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #e7e9ec;
+  --sl-color-gray-2: #c3c9d0;
+  --sl-color-gray-3: #9aa3ad;
+  --sl-color-gray-4: #5c6570;
+  --sl-color-gray-5: #2b3036;
+  --sl-color-gray-6: #181b1e;
+  --sl-color-black: #111315;
+  --run-done: #55c78c;
+  --run-wait: #eeb04d;
+  --sl-font-mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  --sl-content-width: 46rem;
+}
+:root[data-theme="light"] {
+  --sl-color-accent-low: #d5efe1;
+  --sl-color-accent: #17743f;
+  --sl-color-accent-high: #0f4d2a;
+  --sl-color-white: #16191d;
+  --sl-color-gray-1: #23282e;
+  --sl-color-gray-2: #353c44;
+  --sl-color-gray-3: #5c6570;
+  --sl-color-gray-4: #87909a;
+  --sl-color-gray-5: #c5cbd1;
+  --sl-color-gray-6: #eceef0;
+  --sl-color-gray-7: #f5f6f7;
+  --sl-color-black: #ffffff;
+  --run-done: #17743f;
+  --run-wait: #8f5400;
+}
+
+h1,
+h2,
+h3 {
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+.sl-markdown-content table {
+  font-size: var(--sl-text-sm);
+}
+.sl-markdown-content :is(th, td) {
+  vertical-align: top;
+}
+/* Names in the first column stay in one piece. */
+.sl-markdown-content td:first-child > code:only-child {
+  white-space: nowrap;
+}
+.hero {
+  padding-block: clamp(2rem, 8vmin, 5rem) 2rem;
+}
+.hero h1 {
+  font-size: clamp(2.25rem, 1.2rem + 4.4vw, 3.75rem);
+  letter-spacing: -0.035em;
+}
+.hero .tagline {
+  max-width: 36rem;
+}
+
+/* A checkbox is marker enough. */
+.sl-markdown-content .contains-task-list {
+  padding-inline-start: 0;
+  list-style: none;
+}
+.sl-markdown-content .task-list-item {
+  padding-inline-start: 1.75rem;
+}
+.sl-markdown-content .task-list-item > input {
+  margin-inline: -1.6rem 0.5rem;
+}

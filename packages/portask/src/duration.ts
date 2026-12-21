@@ -14,6 +14,8 @@ const UNIT_MS: Record<Unit, number> = {
 
 const PATTERN = /^(\d+(?:\.\d+)?)(ms|s|m|h|d|w)$/
 
+export const isDuration = (value: unknown): value is Duration => typeof value === "string" && PATTERN.test(value)
+
 /** Converts a {@link Duration} to milliseconds. Throws a `TypeError` on malformed input. */
 export function durationToMs(duration: Duration): number {
   const match = PATTERN.exec(duration)

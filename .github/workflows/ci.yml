@@ -36,3 +36,13 @@ jobs:
       - run: pnpm test
       - run: pnpm --filter example-basic test
       - run: pnpm check:packages
+
+  # Only what gets installed with the packages. Reports problems that have a fix.
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - run: pnpm audit --prod --audit-level high

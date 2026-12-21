@@ -1,0 +1,31 @@
+name: Something is wrong
+description: Report a bug in portask, its CLI or a deploy
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the full error message. Leave out secrets and account IDs.
+    validations:
+      required: true
+  - type: textarea
+    id: task
+    attributes:
+      label: The smallest task that shows it
+      render: ts
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where does it happen?
+      multiple: true
+      options: [portask dev, Tests with portask/testing, portask deploy, A deployed task, Types in the editor, The docs]
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      placeholder: portask 0.2.0, Node 24.1, TypeScript 5.9, macOS
+    validations:
+      required: true

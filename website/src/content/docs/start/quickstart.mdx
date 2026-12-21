@@ -1,0 +1,104 @@
+---
+title: Quickstart
+description: Install portask, write a task, run it on your machine and deploy it to AWS.
+sidebar:
+  order: 1
+---
+
+import { Steps, Tabs, TabItem } from "@astrojs/starlight/components"
+
+You need [Node.js](https://nodejs.org) 22.13 or newer. An AWS account is only needed for the last step.
+
+<Steps>
+
+1. **Install portask** in a project that has a `package.json`.
+
+   <Tabs syncKey="pm">
+   <TabItem label="npm">
+
+   ```sh
+   npm install portask @portask/aws
+   npm install -D @portask/cli
+   ```
+
+   </TabItem>
+   <TabItem label="pnpm">
+
+   ```sh
+   pnpm add portask @portask/aws
+   pnpm add -D @portask/cli
+   ```
+
+   </TabItem>
+   <TabItem label="yarn">
+
+   ```sh
+   yarn add portask @portask/aws
+   yarn add -D @portask/cli
+   ```
+
+   </TabItem>
+   </Tabs>
+
+2. **Add a config file and a first task.**
+
+   ```sh
+   npx portask init
+   ```
+
+   This writes `portask.config.ts` and `src/tasks/hello.ts`:
+
+   ```ts title="src/tasks/hello.ts"
+   import { task, unchecked } from "portask"
+
+   export const hello = task({
+     id: "hello",
+     input: unchecked<{ name: string }>(),
+     run: async ({ name }, ctx) => {
+       const greeting = await ctx.step("greet", () => `Hello, ${name}!`)
+       await ctx.sleep("pause", "5s")
+       ctx.log.info("Woke up", { greeting })
+       return { greeting }
+     },
+   })
+   ```
+
+3. **Run your tasks on this machine.**
+
+   ```sh
+   npx portask dev
+   ```
+
+   Open the dashboard at `http://127.0.0.1:4400`.
+
+4. **Start the task** from another terminal, or from the dashboard.
+
+   ```sh
+   npx portask trigger hello '{"name":"world"}' --wait
+   ```
+
+   ```text
+   Started run_dd77e73c1ac5446c9993
+   completed
+   { greeting: 'Hello, world!' }
+   ```
+
+   Stop `portask dev` while a run sleeps, then start it again. The run continues, and `greet` doesn't run a second time.
+
+5. **Deploy to AWS.** Sign in with the AWS CLI first, or set `AWS_PROFILE`.
+
+   ```sh
+   npx portask deploy --stage dev --dry-run   # shows what would change
+   npx portask deploy --stage dev
+   npx portask trigger hello '{"name":"world"}' --stage dev --wait
+   ```
+
+   When you are done, `npx portask destroy --stage dev` deletes everything it made.
+
+</Steps>
+
+## Next
+
+- [How it works](/portask/start/how-it-works/) explains the one rule you have to know: side effects go in steps.
+- [Trigger tasks from your app](/portask/start/trigger/) with a typed client.
+- [Tell your AI agent about portask](/portask/project/ai-agents/), so that it writes tasks correctly.

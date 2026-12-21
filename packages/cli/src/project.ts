@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto"
-import { existsSync, globSync } from "node:fs"
+import { existsSync, globSync, rmSync } from "node:fs"
 import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import { build } from "esbuild"
+import { build, type Plugin } from "esbuild"
 import { type AnyEvent, type AnyTask, isEvent, isTask, type PortaskConfig } from "portask"
 import { UserError } from "./errors.ts"
 
@@ -14,6 +14,8 @@ const DEFAULT_TASKS = ["src/tasks/**/*.ts"]
 
 export interface Project {
   root: string
+  /** Absolute path of the config file. */
+  file: string
   config: PortaskConfig
 }
 
@@ -27,6 +29,8 @@ export interface FoundTask {
 export interface LoadedTasks {
   tasks: FoundTask[]
   events: AnyEvent[]
+  /** Absolute paths of every file that was bundled. */
+  sources: string[]
 }
 
 export async function loadProject(cwd = process.cwd()): Promise<Project> {
@@ -44,10 +48,12 @@ export async function loadProject(cwd = process.cwd()): Promise<Project> {
   // Variables that are already set win over the file.
   const envFile = path.join(root, ".env")
   if (existsSync(envFile)) process.loadEnvFile(envFile)
-  const [module] = await importFiles(root, [file], "config")
+  const {
+    modules: [module],
+  } = await importFiles(root, [file], "config")
   const config = module?.default as PortaskConfig | undefined
   if (!config?.app) throw new UserError(`${path.basename(file)} must have a default export made with defineConfig()`)
-  return { root, config }
+  return { root, file, config }
 }
 
 /** Imports every task file and collects the tasks and events it exports. */
@@ -61,7 +67,7 @@ export async function loadTasks({ root, config }: Project): Promise<LoadedTasks>
 
   const tasks = new Map<string, FoundTask>()
   const events = new Map<string, AnyEvent>()
-  const modules = await importFiles(root, files, "tasks")
+  const { modules, sources } = await importFiles(root, files, "tasks")
   for (const [index, module] of modules.entries()) {
     const file = files[index]!
     for (const [exportName, value] of Object.entries(module)) {
@@ -77,21 +83,41 @@ export async function loadTasks({ root, config }: Project): Promise<LoadedTasks>
     }
   }
   if (tasks.size === 0) throw new UserError(`No tasks are exported from ${patterns.join(", ")}`)
-  return { tasks: [...tasks.values()].sort((a, b) => a.task.id.localeCompare(b.task.id)), events: [...events.values()] }
+  return {
+    tasks: [...tasks.values()].sort((a, b) => a.task.id.localeCompare(b.task.id)),
+    events: [...events.values()],
+    sources,
+  }
 }
 
+/** Folders with builds that this process has imported, oldest first. */
+const builds: string[] = []
+/** A step of a run in progress can still import something from the build it started with. */
+const KEPT_BUILDS = 5
+
 /**
- * Bundles TypeScript files together and imports them. Packages stay external, so tasks use the
- * versions installed in the project. Every call gives fresh modules, which is what makes reloading work.
+ * Bundles TypeScript files together and imports them. Every call gives fresh modules, which is what
+ * makes reloading work.
  */
-async function importFiles(root: string, files: string[], label: string): Promise<Record<string, unknown>[]> {
+async function importFiles(
+  root: string,
+  files: string[],
+  label: string,
+): Promise<{ modules: Record<string, unknown>[]; sources: string[] }> {
   const parent = path.join(root, WORK_DIR, "build")
   const id = createHash("sha256").update(`${Date.now()}${process.pid}${Math.random()}`).digest("hex").slice(0, 10)
   const outdir = path.join(parent, `${label}-${id}`)
   await mkdir(outdir, { recursive: true })
   await writeFile(path.join(root, WORK_DIR, ".gitignore"), "*\n")
+  if (builds.length === 0) {
+    process.once("exit", () => {
+      for (const folder of builds) rmSync(folder, { recursive: true, force: true })
+    })
+  }
+  builds.push(outdir)
+  while (builds.length > KEPT_BUILDS) await rm(builds.shift()!, { recursive: true, force: true })
   try {
-    await build({
+    const { metafile } = await build({
       entryPoints: files.map((file, index) => ({ in: file, out: String(index) })),
       absWorkingDir: root,
       outdir,
@@ -99,18 +125,51 @@ async function importFiles(root: string, files: string[], label: string): Promis
       bundle: true,
       // One copy of modules that several files share, so that a task keeps its identity.
       splitting: true,
-      packages: "external",
+      plugins: [installedPackages(root)],
+      // The same names that a deployed bundle has.
+      banner: {
+        js: [
+          `import { createRequire as __createRequire } from "node:module";`,
+          `const require = __createRequire(import.meta.url);`,
+          `var __filename = import.meta.filename, __dirname = import.meta.dirname;`,
+        ].join(" "),
+      },
+      metafile: true,
       platform: "node",
       format: "esm",
       target: "node22",
       sourcemap: "inline",
       logLevel: "silent",
     })
-    return await Promise.all(files.map((_, index) => import(pathToFileURL(path.join(outdir, `${index}.mjs`)).href)))
+    const modules = files.map((_, index) => import(pathToFileURL(path.join(outdir, `${index}.mjs`)).href))
+    const sources = Object.keys(metafile.inputs).map((file) => path.resolve(root, file))
+    return { modules: await Promise.all(modules), sources }
   } catch (error) {
     throw describeBuildError(error, root)
-  } finally {
-    await rm(outdir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Leaves installed packages to Node, so that tasks use the project's own versions. Packages of the
+ * same workspace are bundled, because they may be TypeScript that Node can't run.
+ */
+function installedPackages(root: string): Plugin {
+  const RESOLVED = Symbol("resolved")
+  return {
+    name: "installed-packages",
+    setup({ onResolve, resolve }) {
+      onResolve({ filter: /^[^./]/ }, async ({ path: name, kind, importer, resolveDir, pluginData }) => {
+        if (kind === "entry-point" || pluginData === RESOLVED) return
+        // Linked while working on portask itself. Two copies would break `instanceof`.
+        if (/^(portask|@portask\/[^/]+)(\/|$)/.test(name)) return { path: name, external: true }
+        const found = await resolve(name, { kind, importer, resolveDir, pluginData: RESOLVED })
+        if (found.errors.length > 0 || found.external) return
+        if (!found.path.includes(`${path.sep}node_modules${path.sep}`)) return
+        // The build runs from the project, which may not see what a package of the workspace has installed.
+        const fromRoot = await resolve(name, { kind, resolveDir: root, pluginData: RESOLVED })
+        return { path: fromRoot.path === found.path ? name : pathToFileURL(found.path).href, external: true }
+      })
+    },
   }
 }
 

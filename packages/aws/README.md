@@ -1,6 +1,6 @@
 # @portask/aws
 
-Runs [portask](https://github.com/examgoal/portask#readme) tasks on AWS Lambda durable functions. It contains the Lambda runtime, the client and the
+Runs [portask](https://examgoal.github.io/portask/) tasks on AWS Lambda durable functions. It contains the Lambda runtime, the client and the
 deployer.
 
 ```sh
@@ -20,8 +20,9 @@ await client.trigger("onboard-user", { userId: "u1" })
 
 To deploy, use the `portask` command from [`@portask/cli`](https://www.npmjs.com/package/@portask/cli).
 
-See [Deploying to AWS](https://github.com/examgoal/portask/blob/main/docs/deploy-aws.md) for settings, permissions, limits and
-[what has been tested](https://github.com/examgoal/portask/blob/main/docs/deploy-aws.md#what-has-been-tested).
+[Deploy to AWS](https://examgoal.github.io/portask/operate/deploy/) explains what gets created. There are pages for
+[settings](https://examgoal.github.io/portask/reference/aws/), [permissions](https://examgoal.github.io/portask/operate/permissions/) and
+[limits and cost](https://examgoal.github.io/portask/operate/limits/), and a list of [what has been tested](https://examgoal.github.io/portask/project/status/).
 
 ## License
 

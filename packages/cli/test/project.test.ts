@@ -1,3 +1,4 @@
+import { mkdir, symlink } from "node:fs/promises"
 import path from "node:path"
 import { afterEach, expect, it, vi } from "vitest"
 import { loadProject, loadTasks } from "../src/project.ts"
@@ -61,6 +62,40 @@ export const b = task({ id: "b", run: async () => calls.length })`,
   ])
   expect(events.map(({ id }) => id)).toEqual(["answer"])
   expect(await tasks[0]!.task.run(undefined, undefined as never)).toBe(2)
+})
+
+it("runs TypeScript from other packages of the workspace, and leaves installed ones to Node", async () => {
+  const { root } = await project({
+    // Like a workspace package: linked into node_modules, with its real files elsewhere.
+    "packages/shared/package.json": '{ "name": "@acme/shared", "type": "module", "exports": "./index.ts" }',
+    "packages/shared/index.ts": 'export { Size } from "./size"\nexport { version } from "installed"',
+    "packages/shared/size.ts": 'export enum Size { Small = "s" }',
+    // Only visible from inside the shared package.
+    "packages/shared/node_modules/installed/package.json": '{ "name": "installed", "main": "./index.cjs" }',
+    "packages/shared/node_modules/installed/index.cjs": 'exports.version = "1.0"',
+    "app/portask.config.ts": config,
+    "app/src/tasks/a.ts": `import { task } from "portask"
+import { Size, version } from "@acme/shared"
+export const a = task({ id: "a", run: async () => [Size.Small, version, typeof __dirname] })`,
+  })
+  await mkdir(path.join(root, "app/node_modules/@acme"), { recursive: true })
+  await symlink(path.join(root, "packages/shared"), path.join(root, "app/node_modules/@acme/shared"), "junction")
+  const { tasks, sources } = await loadTasks(await loadProject(path.join(root, "app")))
+  expect(await tasks[0]!.task.run(undefined, undefined as never)).toEqual(["s", "1.0", "string"])
+  expect(sources).toContain(path.join(root, "packages/shared/size.ts"))
+  expect(sources.some((file) => file.includes("index.cjs"))).toBe(false)
+})
+
+it("lets a step import a module later, even after a reload", async () => {
+  const { root } = await project({
+    "src/lazy.ts": "export const value = 42",
+    "src/tasks/a.ts": `import { task } from "portask"
+export const a = task({ id: "a", run: async () => (await import("../lazy")).value })`,
+  })
+  const loaded = await loadProject(root)
+  const { tasks } = await loadTasks(loaded)
+  await loadTasks(loaded)
+  expect(await tasks[0]!.task.run(undefined, undefined as never)).toBe(42)
 })
 
 it.each([

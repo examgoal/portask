@@ -2,13 +2,21 @@ import { type AnyTask, PortaskError } from "portask"
 import { assertTarget, type Target } from "../naming.ts"
 import type { AwsOptions } from "../options.ts"
 import { type Bundle, bundleTask, type TaskSource } from "./bundle.ts"
-import { type Clients, Cloud, type ExistingFunction, type ExistingRole, mapLimit } from "./cloud.ts"
+import {
+  type Clients,
+  Cloud,
+  type ExistingFunction,
+  type ExistingRole,
+  type ExistingSchedule,
+  mapLimit,
+} from "./cloud.ts"
 import {
   type DesiredFunction,
   type DesiredSchedule,
   describeFunction,
   describeSchedule,
   type Location,
+  rolePolicy,
   tagsFor,
   vpcPolicyArn,
 } from "./desired.ts"
@@ -68,9 +76,11 @@ export async function planDeploy(options: DeployOptions, pause?: (ms: number) =>
   })
 
   const cloud = await Cloud.connect(clients, target, pause)
+  // With a role of your own for every task, a deploy needs no access to IAM.
+  const usesSharedRole = built.some(({ desired }) => !desired.role)
   const [functions, role, schedules] = await Promise.all([
     cloud.listFunctions(),
-    cloud.getRole(),
+    usesSharedRole ? cloud.getRole() : undefined,
     cloud.listSchedules(),
   ])
   const existing = new Map(functions.map((item) => [item.name, item]))
@@ -88,7 +98,7 @@ export async function planDeploy(options: DeployOptions, pause?: (ms: number) =>
   let roleArn = role?.arn
   const roleFor = (desired: DesiredFunction) => desired.role ?? roleArn!
 
-  const roleStep = planRole(cloud, role, built, (arn) => (roleArn = arn))
+  const roleStep = planRole(cloud, target, role, built, (arn) => (roleArn = arn))
   const taskSteps = built.map(({ desired, bundle }) =>
     planTask(cloud, existing.get(desired.name), desired, bundle, roleFor),
   )
@@ -115,22 +125,43 @@ export async function planDeploy(options: DeployOptions, pause?: (ms: number) =>
     changes: [...roleStep, ...taskSteps, ...scheduleSteps, ...removals].map(({ change }) => change),
     orphans: prune ? [] : removed.map(({ name }) => name),
     async apply(onDone) {
-      const run = async (step: Step) => {
-        await step.run?.()
-        if (step.run) onDone?.(step.change)
-      }
       const needsGroup = !schedules && scheduleSteps.length > 0
-      for (const step of roleStep) await run(step)
-      await mapLimit(taskSteps, run)
+      await runSteps(roleStep, onDone)
+      await runSteps(taskSteps, onDone)
       if (needsGroup) await cloud.createScheduleGroup()
-      await mapLimit(scheduleSteps, run)
-      await mapLimit(removals, run)
+      await runSteps(scheduleSteps, onDone)
+      await runSteps(removals, onDone)
     },
   }
 }
 
+/**
+ * Runs a few steps at a time. After a failure nothing new starts, and the error names every step that
+ * failed. What is done stays done, so running the deploy again continues from there.
+ */
+async function runSteps(steps: readonly Step[], onDone?: (change: Change) => void): Promise<void> {
+  const failures: { change: Change; error: Error }[] = []
+  await mapLimit(steps, async ({ change, run }) => {
+    if (!run || failures.length > 0) return
+    try {
+      await run()
+    } catch (error) {
+      failures.push({ change, error: error as Error })
+      return
+    }
+    onDone?.(change)
+  })
+  if (failures.length === 0) return
+  const lines = failures.map(({ change: { action, kind, name }, error }) => {
+    const reason = error instanceof PortaskError ? error.message : `AWS: ${error.name}: ${error.message}`
+    return `Could not ${action} ${kind} ${name}. ${reason}`
+  })
+  throw new PortaskError(lines.join("\n"), { cause: failures[0]!.error })
+}
+
 function planRole(
   cloud: Cloud,
+  target: Target,
   role: ExistingRole | undefined,
   built: { desired: DesiredFunction; schedule: DesiredSchedule | undefined }[],
   onReady: (arn: string) => void,
@@ -140,9 +171,11 @@ function planRole(
   const policies = new Set(users.flatMap((desired) => desired.policies))
   if (users.some(({ vpc }) => vpc)) policies.add(vpcPolicyArn(cloud.location))
   const wanted = [...policies].sort()
-  const current = role?.upToDate && role.attached.join() === wanted.join()
+  const deadLetters = new Set(users.flatMap(({ deadLetterArn }) => deadLetterArn ?? []))
+  const policy = rolePolicy(target, cloud.location, [...deadLetters].sort())
+  const current = role?.matches(policy) && role.attached.join() === wanted.join()
   const change: Change = { action: !role ? "create" : current ? "keep" : "update", kind: "role", name: cloud.roleName }
-  return [current ? { change } : { change, run: async () => onReady(await cloud.putRole(role, wanted)) }]
+  return [current ? { change } : { change, run: async () => onReady(await cloud.putRole(role, policy, wanted)) }]
 }
 
 function planTask(
@@ -156,6 +189,9 @@ function planTask(
   if (!current) {
     return { change: change("create"), run: () => cloud.createFunction(desired, bundle.zip, roleFor(desired)) }
   }
+  if (current.broken) {
+    return { change: change("create"), run: () => cloud.recreateFunction(desired, bundle.zip, roleFor(desired)) }
+  }
   if (current.liveFingerprint === desired.fingerprint) return { change: change("keep") }
   return {
     change: change("update"),
@@ -165,7 +201,7 @@ function planTask(
 
 function planSchedule(
   cloud: Cloud,
-  current: { expression: string; timezone: string; roleArn: string; targetArn: string } | undefined,
+  current: ExistingSchedule | undefined,
   schedule: DesiredSchedule,
   desired: DesiredFunction,
   roleFor: (desired: DesiredFunction) => string,
@@ -177,11 +213,17 @@ function planSchedule(
     current?.expression === schedule.expression &&
     current.timezone === schedule.timezone &&
     current.targetArn === targetArn &&
+    current.deadLetterArn === desired.deadLetterArn &&
     current.roleArn === roleFor(desired)
   if (same) return { change: change("keep") }
   return {
     change: change(current ? "update" : "create"),
-    run: () => cloud.putSchedule(schedule, targetArn, roleFor(desired), current !== undefined),
+    run: () =>
+      cloud.putSchedule(
+        schedule,
+        { targetArn, roleArn: roleFor(desired), deadLetterArn: desired.deadLetterArn },
+        current !== undefined,
+      ),
   }
 }
 
@@ -203,10 +245,13 @@ function assertUsable(current: ExistingFunction | undefined, { name, taskId }: D
 }
 
 /** Removes everything that was deployed for an app and stage. */
-export async function planDestroy(options: { target: Target; clients: Clients }): Promise<Plan> {
+export async function planDestroy(
+  options: { target: Target; clients: Clients },
+  pause?: (ms: number) => Promise<void>,
+): Promise<Plan> {
   const { target, clients } = options
   assertTarget(target)
-  const cloud = await Cloud.connect(clients, target)
+  const cloud = await Cloud.connect(clients, target, pause)
   const [functions, role, schedules] = await Promise.all([
     cloud.listFunctions(),
     cloud.getRole(),
@@ -218,31 +263,40 @@ export async function planDestroy(options: { target: Target; clients: Clients })
     name,
     ...(note && { note }),
   })
-  // Schedules go first, so that nothing starts a task that is being deleted.
-  const steps: Step[] = [
-    ...(schedules ?? []).map(({ name }) => ({
-      change: change("schedule", name),
-      run: () => cloud.deleteSchedule(name),
-    })),
-    ...functions
-      .filter(({ tags, deleting }) => !deleting && isOurs(tags, target))
+  const ours = functions.filter(({ tags }) => isOurs(tags, target))
+  // A run that started during an earlier destroy keeps its function alive until it ends.
+  const stuck = await mapLimit(
+    ours.filter(({ deleting }) => deleting),
+    async ({ name }) => ((await cloud.unfinishedRuns(name)).length > 0 ? [name] : []),
+  )
+  const scheduleSteps: Step[] = (schedules ?? []).map(({ name }) => ({
+    change: change("schedule", name),
+    run: () => cloud.deleteSchedule(name),
+  }))
+  const taskSteps: Step[] = [
+    ...ours
+      .filter(({ deleting }) => !deleting)
       .map(({ name }) => ({
         change: change("task", name, "stops its unfinished runs"),
         run: () => cloud.deleteFunction(name),
       })),
-    ...(role ? [{ change: change("role", cloud.roleName), run: () => cloud.deleteRole(role) }] : []),
+    ...stuck.flat().map((name) => ({
+      change: change("task", name, "AWS waits for its unfinished runs, so this stops them"),
+      run: () => cloud.stopRuns(name),
+    })),
   ]
+  const roleSteps: Step[] = role ? [{ change: change("role", cloud.roleName), run: () => cloud.deleteRole(role) }] : []
   return {
     target,
     location: cloud.location,
-    changes: steps.map((step) => step.change),
+    changes: [...scheduleSteps, ...taskSteps, ...roleSteps].map((step) => step.change),
     orphans: [],
     async apply(onDone) {
-      for (const step of steps) {
-        await step.run?.()
-        onDone?.(step.change)
-      }
+      // Schedules go first, so that nothing starts a task that is being deleted.
+      await runSteps(scheduleSteps, onDone)
       if (schedules) await cloud.deleteScheduleGroup()
+      await runSteps(taskSteps, onDone)
+      await runSteps(roleSteps, onDone)
     },
   }
 }

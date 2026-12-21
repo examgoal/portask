@@ -1,4 +1,4 @@
-import type { TaskContext } from "./context.ts"
+import type { Logger, RunInfo, TaskContext } from "./context.ts"
 import { parseCron } from "./cron.ts"
 import { type Duration, durationToMs } from "./duration.ts"
 import { assertId } from "./event.ts"
@@ -40,6 +40,15 @@ export interface Schedule {
   readonly input?: unknown
 }
 
+/** What `onFailure` is given. */
+export interface TaskFailure<Input = unknown> {
+  readonly error: Error
+  readonly run: RunInfo
+  /** The validated input. `undefined` if the input is what was wrong. */
+  readonly input: Input | undefined
+  readonly log: Logger
+}
+
 export interface TaskOptions<Id extends string, S extends Schema | undefined, Output, Cron extends string> {
   /** Unique within your project. Changing it makes a new task. */
   id: Id
@@ -51,6 +60,12 @@ export interface TaskOptions<Id extends string, S extends Schema | undefined, Ou
   maxDuration?: Duration
   /** Runs the task on a five-field cron schedule. `timezone` defaults to `"UTC"`. */
   schedule?: { cron: CheckCron<Cron>; timezone?: string } & ScheduleInput<SchemaInput<S>>
+  /**
+   * Called when a run has failed, for example to tell someone. It runs like a step, with the task's
+   * retry policy, and the run still fails afterwards. Not called for runs that are cancelled, take
+   * longer than `maxDuration` or are killed by the platform.
+   */
+  onFailure?: (failure: TaskFailure<SchemaOutput<S>>) => unknown
   /** Settings that only apply on one platform. */
   platform?: PlatformOptions
   run: ((input: SchemaOutput<S>, ctx: TaskContext) => Promise<Output>) & RequireSerializable<Output>
@@ -63,6 +78,7 @@ export interface Task<Id extends string = string, S extends Schema | undefined =
   readonly retry: RetryPolicy | false | undefined
   readonly maxDurationMs: number
   readonly schedule: Schedule | undefined
+  readonly onFailure: ((failure: TaskFailure<any>) => unknown) | undefined
   readonly platform: PlatformOptions
   readonly run: (input: SchemaOutput<S>, ctx: TaskContext) => Promise<Output>
 }
@@ -124,6 +140,7 @@ export function task<
     retry: options.retry,
     maxDurationMs,
     schedule: options.schedule && resolveSchedule(options.schedule, where),
+    onFailure: options.onFailure,
     platform: options.platform ?? {},
     run: options.run,
   })

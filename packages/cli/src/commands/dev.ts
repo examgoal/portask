@@ -47,6 +47,7 @@ export const dev = command({
         if (loaded) print(`${stamp(Date.now())} ${dim("reloaded the tasks")}`)
         loaded = tasks
       },
+      onStale: (file) => print(`${stamp(Date.now())} ${yellow(`${file} changed. Restart portask dev to use it.`)}`),
       onLoadError: (error) =>
         fail(`Can't load the tasks, so the last working version keeps running.\n${error.message}`),
     })

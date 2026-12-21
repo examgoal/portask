@@ -181,3 +181,40 @@ describe("client", () => {
     client.events.complete("ping", "token", undefined)
   })
 })
+
+describe("results that can be stored", () => {
+  type Tree = { value: string; children: Tree[] }
+  type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
+
+  it("may refer to themselves", () => {
+    task({
+      id: "recursive",
+      run: async (_, ctx) => {
+        const tree = await ctx.step("tree", () => ({ value: "a", children: [] }) as Tree)
+        expectTypeOf(tree).toEqualTypeOf<Tree>()
+        const json = await ctx.step("json", () => null as JsonValue)
+        expectTypeOf(json).toEqualTypeOf<JsonValue>()
+        return { tree, json }
+      },
+    })
+  })
+
+  it("may be a Buffer", () => {
+    task({ id: "buffer", run: async (_, ctx) => ctx.step("read", () => Buffer.from("a")) })
+  })
+})
+
+describe("onFailure", () => {
+  it("knows the input, which is missing if it was invalid", () => {
+    task({
+      id: "failing",
+      input: z.object({ a: z.number().default(1) }),
+      onFailure: ({ error, input, run }) => {
+        expectTypeOf(error).toEqualTypeOf<Error>()
+        expectTypeOf(input).toEqualTypeOf<{ a: number } | undefined>()
+        expectTypeOf(run.id).toEqualTypeOf<string>()
+      },
+      run: async ({ a }) => a,
+    })
+  })
+})

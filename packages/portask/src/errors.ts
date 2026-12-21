@@ -1,3 +1,4 @@
+import { types } from "node:util"
 import type { Json } from "./codec.ts"
 import type { Duration } from "./duration.ts"
 
@@ -7,7 +8,7 @@ export interface SerializedError {
   message: string
   stack?: string
   cause?: SerializedError
-  /** Structured details that portask errors carry, such as validation issues. */
+  /** Details worth keeping: `code` and `status`, and what portask errors carry, such as validation issues. */
   data?: { [key: string]: Json }
 }
 
@@ -52,6 +53,10 @@ export class RetryAfterError extends PortaskError {
   get [RETRY_AFTER](): Duration {
     return this.retryAfter
   }
+
+  override get [DETAILS]() {
+    return { retryAfter: this.retryAfter }
+  }
 }
 
 /** A value could not be stored, or was over the size limit. */
@@ -75,7 +80,7 @@ export class ValidationError extends NonRetryableError {
   }
 
   override get [DETAILS]() {
-    return { issues: this.issues.map(({ message, path }) => ({ message, path })) }
+    return { issues: this.issues.slice(0, MAX_ISSUES).map(({ message, path }) => ({ message, path })) }
   }
 }
 
@@ -162,23 +167,61 @@ export class IdempotencyConflictError extends PortaskError {
   override name = "IdempotencyConflictError"
 }
 
-/** No task, run or event token with that identifier exists. */
+/** No task or run with that identifier exists, or no task is waiting for that event token any more. */
 export class NotFoundError extends PortaskError {
   override name = "NotFoundError"
 }
 
+// Platforms store an error with everything it carries in about 1 MB, and a message can hold a whole
+// response body. An error over the limit would fail the run without a retry or a chance to catch it.
 const MAX_CAUSE_DEPTH = 5
+const MAX_MESSAGE_LENGTH = 8_000
+const MAX_STACK_LENGTH = 8_000
+const MAX_ISSUES = 100
 
 /** Turns anything thrown into storable form. */
 export function serializeError(thrown: unknown, depth = 0): SerializedError {
-  if (!(thrown instanceof Error)) {
-    return { name: "Error", message: typeof thrown === "string" ? thrown : `Non-error thrown: ${describe(thrown)}` }
+  if (!isError(thrown)) {
+    const message = typeof thrown === "string" ? thrown : `Non-error thrown: ${describe(thrown)}`
+    return { name: "Error", message: shorten(message, MAX_MESSAGE_LENGTH) }
   }
-  const out: SerializedError = { name: thrown.name || "Error", message: thrown.message }
-  if (thrown.stack) out.stack = thrown.stack
-  if (thrown.cause !== undefined && depth < MAX_CAUSE_DEPTH) out.cause = serializeError(thrown.cause, depth + 1)
-  const data = (thrown as { [DETAILS]?: SerializedError["data"] })[DETAILS]
-  if (data) out.data = data
+  const { stack, cause } = thrown
+  const message = shorten(messageOf(thrown), MAX_MESSAGE_LENGTH)
+  const out: SerializedError = { name: String(thrown.name || "Error"), message }
+  if (typeof stack === "string") {
+    // A stack starts with the message, which must not push out the lines that follow.
+    const frames = stack.search(/\n\s+at /)
+    const lines = frames < 0 ? "" : shorten(stack.slice(frames), MAX_STACK_LENGTH)
+    out.stack = shorten(frames < 0 ? stack : stack.slice(0, frames), MAX_MESSAGE_LENGTH) + lines
+  }
+  if (cause !== undefined && depth < MAX_CAUSE_DEPTH) out.cause = serializeError(cause, depth + 1)
+  const data = { ...codesOf(thrown), ...(thrown as { [DETAILS]?: SerializedError["data"] })[DETAILS] }
+  if (Object.keys(data).length > 0) out.data = data
+  return out
+}
+
+/** Errors from another realm, such as a test runner's sandbox, are not `instanceof` this one's `Error`. */
+const isError = (value: unknown): value is Error => value instanceof Error || types.isNativeError(value)
+
+const shorten = (text: string, max: number): string =>
+  text.length <= max ? text : `${text.slice(0, max)}… (${text.length - max} more characters)`
+
+/** Some errors, such as a refused connection, have no message of their own. */
+function messageOf(error: Error & { code?: unknown; errors?: unknown }): string {
+  if (error.message) return String(error.message)
+  const inner = Array.isArray(error.errors)
+    ? error.errors.map((one) => (isError(one) ? one.message : describe(one)))
+    : []
+  return inner.join("; ") || (typeof error.code === "string" ? error.code : "")
+}
+
+/** What programs look at to tell errors apart. Other properties may hold secrets, such as request headers. */
+function codesOf(error: Error): { [key: string]: Json } {
+  const out: { [key: string]: Json } = {}
+  for (const key of ["code", "status", "statusCode"] as const) {
+    const value = (error as { code?: unknown; status?: unknown; statusCode?: unknown })[key]
+    if (typeof value === "number" || (typeof value === "string" && value.length <= 200)) out[key] = value
+  }
   return out
 }
 
@@ -190,6 +233,8 @@ const CLASSES: Record<string, { prototype: Error }> = {
   NonDeterminismError,
   NonRetryableError,
   NotFoundError,
+  PortaskError,
+  RetryAfterError,
   SerializationError,
   StepFailedError,
   StepTimeoutError,

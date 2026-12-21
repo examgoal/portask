@@ -4,33 +4,36 @@ type IsAny<T> = 0 extends 1 & T ? true : false
 
 /**
  * `true` when every part of `T` survives being stored and read back.
- * `any` and `unknown` are allowed here and checked at run time instead.
+ * `any`, `unknown` and anything nested deeper than six levels, which includes types that refer to
+ * themselves, are allowed here and checked at run time instead.
  */
-export type IsSerializable<T> =
+export type IsSerializable<T, Depth extends 0[] = []> =
   IsAny<T> extends true
     ? true
     : unknown extends T
       ? true
       : [T] extends [Leaf | void]
         ? true
-        : false extends PartIsSerializable<T>
-          ? false
-          : true
+        : Depth["length"] extends 6
+          ? true
+          : false extends PartIsSerializable<T, [...Depth, 0]>
+            ? false
+            : true
 
-type PartIsSerializable<T> = T extends Leaf | void
+type PartIsSerializable<T, Depth extends 0[]> = T extends Leaf | void
   ? true
   : T extends symbol | ((...args: never[]) => unknown)
     ? false
     : T extends ReadonlyMap<infer K, infer V>
-      ? IsSerializable<K> extends true
-        ? IsSerializable<V>
+      ? IsSerializable<K, Depth> extends true
+        ? IsSerializable<V, Depth>
         : false
       : T extends ReadonlySet<infer V>
-        ? IsSerializable<V>
+        ? IsSerializable<V, Depth>
         : T extends readonly (infer V)[]
-          ? IsSerializable<V>
+          ? IsSerializable<V, Depth>
           : T extends object
-            ? false extends { [K in keyof T]-?: IsSerializable<T[K]> }[keyof T]
+            ? false extends { [K in keyof T]-?: IsSerializable<T[K], Depth> }[keyof T]
               ? false
               : true
             : true

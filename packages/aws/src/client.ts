@@ -220,8 +220,11 @@ const rethrow =
     throw error
   }
 
-/** Lambda reports a token it can't read as an invalid parameter. */
+/** Lambda has separate errors for a token that it can't read and for one that was used or has expired. */
 const rethrowToken = (error: Error): never => {
+  if (error.name === "CallbackTimeoutException") {
+    throw new NotFoundError("This event is no longer waiting: it was completed, failed or timed out", { cause: error })
+  }
   const unreadable = error.name === "InvalidParameterValueException" && /callback id/i.test(error.message)
   if (unreadable) throw new NotFoundError(NO_WAIT, { cause: error })
   return rethrow(NO_WAIT)(error)

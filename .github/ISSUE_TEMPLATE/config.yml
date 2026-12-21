@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/examgoal/portask/security/advisories/new
+    about: Please don't report security problems in public.
+  - name: Troubleshooting
+    url: https://examgoal.github.io/portask/operate/troubleshooting/
+    about: Common errors and what to do about them.

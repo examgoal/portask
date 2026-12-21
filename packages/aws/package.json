@@ -3,7 +3,7 @@
   "version": "0.1.1",
   "description": "AWS Lambda durable functions adapter, client and deployer for portask.",
   "license": "MIT",
-  "homepage": "https://github.com/examgoal/portask#readme",
+  "homepage": "https://examgoal.github.io/portask/",
   "bugs": "https://github.com/examgoal/portask/issues",
   "repository": {
     "type": "git",
@@ -68,9 +68,11 @@
     "build": "tsdown",
     "typecheck": "tsc --noEmit",
     "typecheck:ts7": "node ../../node_modules/typescript-7/bin/tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:live": "vitest run --config vitest.live.config.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-cloudwatch-logs": "^3.1194.0",
     "@aws-sdk/client-iam": "^3.1194.0",
     "@aws-sdk/client-lambda": "^3.1194.0",
     "@aws-sdk/client-scheduler": "^3.1194.0",

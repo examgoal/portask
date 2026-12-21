@@ -58,6 +58,7 @@ export {
   type Schedule,
   type ScheduleTick,
   type Task,
+  type TaskFailure,
   type TaskInput,
   type TaskOptions,
   type TaskOutput,

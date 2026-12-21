@@ -1,0 +1,88 @@
+---
+title: Durable background tasks for TypeScript
+description: portask gives TypeScript functions durable steps, sleeps and events, and runs them in your own AWS account.
+template: splash
+hero:
+  title: Background tasks that can wait a week
+  tagline: Write an ordinary TypeScript function. portask records every step, so it survives crashes and deploys, and uses no compute while it sleeps. It runs in your own AWS account.
+  actions:
+    - text: Get started
+      link: /portask/start/quickstart/
+      icon: right-arrow
+    - text: How it works
+      link: /portask/start/how-it-works/
+      variant: minimal
+---
+
+import Pair from "../../components/Pair.astro"
+import RunTimeline from "../../components/RunTimeline.astro"
+
+<Pair>
+
+```ts title="src/tasks/onboarding.ts"
+import { event, task } from "portask"
+import { z } from "zod"
+import { sendEmail } from "./email"
+
+export const approval = event({
+  id: "approval",
+  schema: z.object({ ok: z.boolean() }),
+})
+
+export const onboard = task({
+  id: "onboard-user",
+  input: z.object({ userId: z.string() }),
+  run: async ({ userId }, ctx) => {
+    const user = await ctx.step("load user", () => db.users.get(userId))
+
+    await ctx.sleep("cool off", "3d")
+
+    const { ok } = await ctx.waitForEvent("manager", approval, {
+      timeout: "7d",
+      notify: (token) => slack.askManager(user, token),
+    })
+    if (!ok) return { status: "rejected" as const }
+
+    await ctx.call(sendEmail, { to: user.email })
+    return { status: "onboarded" as const }
+  },
+})
+```
+
+<RunTimeline />
+
+</Pair>
+
+## What you get
+
+**Steps that are recorded.** A step that has finished never runs again. After a crash, a deploy or a week of sleep, the
+task continues where it was. A step that throws is [retried](/portask/write/steps/#retries).
+
+**Types from end to end.** Task IDs, inputs, outputs and event payloads are checked in your editor, without code
+generation. A step result that can't be stored is a type error.
+
+**Nothing to host.** Tasks become Lambda [durable functions](https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html)
+in your account. There is no portask server, queue or database, and no portask account.
+
+**The same behaviour on your laptop.** [`portask dev`](/portask/start/local-development/) replays tasks the way AWS does,
+with a dashboard to look inside them. [Tests](/portask/write/testing/) run week-long tasks in milliseconds.
+
+**Your code stays portable.** Tasks don't import anything from AWS. An [adapter](/portask/project/adapters/) brings them
+to another platform.
+
+## Start a task from your app
+
+```ts title="src/app.ts"
+import { aws } from "@portask/aws"
+import { createClient } from "portask"
+import type * as tasks from "./tasks/onboarding" // types only, so no task code ends up in your app
+
+const client = createClient<typeof tasks>(aws({ app: "shop", stage: "prod" }))
+
+const run = await client.trigger("onboard-user", { userId: "u1" }, { idempotencyKey: "u1" })
+```
+
+## Is it ready?
+
+portask is young. The [status page](/portask/project/status/) lists what has been tested on real AWS accounts, what has
+not, and what the version numbers promise.

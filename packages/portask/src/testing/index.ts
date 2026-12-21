@@ -1,3 +1,4 @@
+import { PARSE } from "../adapter/run-task.ts"
 import { type Client, createClient, type FinishedRun, type TriggerOptions } from "../client.ts"
 import { encode, type Json } from "../codec.ts"
 import type { AnyEvent, EventInput } from "../event.ts"
@@ -33,7 +34,7 @@ export type TestRun<Output, Id extends string = string> = FinishedRun<Output, Id
 }
 
 export interface TestRunner {
-  /** Runs a task to the end. Sleeps, retries and timeouts pass instantly. */
+  /** Runs a task to the end. Sleeps, retry delays and event timeouts pass instantly. */
   run<T extends AnyTask>(
     task: T,
     ...args: [...InputArgs<TaskInput<T>>, options?: TriggerOptions]
@@ -63,7 +64,7 @@ export function createTestRunner({ now = new Date() }: TestRunnerOptions = {}): 
 
   const runner: TestRunner = {
     mockTask(task, fn) {
-      mockedTasks.set(task.id, { ...task, run: async (input: never) => fn(input) })
+      mockedTasks.set(task.id, { ...task, run: async (input: never) => fn(input), onFailure: undefined })
       return runner
     },
     mockStep(name, fn) {
@@ -115,13 +116,16 @@ export function createTestRunner({ now = new Date() }: TestRunnerOptions = {}): 
                 if (run.status === "completed") return run.output
                 throw run.error
               },
-              operations: store.getOperations(run.id).map(({ id, name, type, status, attempt }) => ({
-                id,
-                name,
-                type,
-                status: status === "completed" || status === "failed" ? status : "unfinished",
-                attempts: attempt,
-              })),
+              operations: store
+                .getOperations(run.id)
+                .filter(({ name }) => name !== PARSE)
+                .map(({ id, name, type, status, attempt }) => ({
+                  id,
+                  name,
+                  type,
+                  status: status === "completed" || status === "failed" ? status : "unfinished",
+                  attempts: attempt,
+                })),
               logs: store
                 .getLogs(run.id)
                 .map(({ level, message, data }) => ({ level, message, ...(data && { data }) })),

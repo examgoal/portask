@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { Clients } from "../src/deploy/index.ts"
 
 const ACCOUNT = "123456789012"
@@ -6,6 +7,8 @@ const REGION = "eu-west-1"
 const fail = (name: string, message = name) => {
   throw Object.assign(new Error(message), { name })
 }
+
+const hash = (zip: Uint8Array) => createHash("sha256").update(zip).digest("base64")
 
 interface FakeFunction {
   latest: Record<string, any>
@@ -20,7 +23,9 @@ export class FakeAws {
   roles = new Map<string, Record<string, any>>()
   groups = new Map<string, Map<string, Record<string, any>>>()
   /** Unfinished runs. */
-  runs: { function: string; arn: string }[] = []
+  runs: { function: string; arn: string; version?: string }[] = []
+  /** Retention in days by log group. `undefined` means forever. */
+  logGroups = new Map<string, number | undefined>()
   writes: string[] = []
   /** How many times to claim that a new role can't be assumed yet. */
   roleDelay = 0
@@ -28,6 +33,7 @@ export class FakeAws {
   readonly clients: Clients = {
     region: REGION,
     lambda: this.#client(),
+    logs: this.#client(),
     iam: this.#client(),
     scheduler: this.#client(),
     sts: this.#client(),
@@ -78,41 +84,62 @@ export class FakeAws {
         State: "Active",
         LastUpdateStatus: "Successful",
         zip: Code.ZipFile,
+        CodeSha256: hash(Code.ZipFile),
       }
       this.functions.set(config.FunctionName, { latest, versions: [], tags: Tags })
       return latest
     },
     UpdateFunctionCode: ({ FunctionName, ZipFile, Architectures }) =>
-      Object.assign(this.#function(FunctionName)!.latest, { zip: ZipFile, Architectures }),
+      Object.assign(this.#function(FunctionName)!.latest, {
+        zip: ZipFile,
+        CodeSha256: hash(ZipFile),
+        Architectures,
+        LastUpdateStatus: "Successful",
+      }),
     UpdateFunctionConfiguration: ({ FunctionName, ...config }) =>
-      Object.assign(this.#function(FunctionName)!.latest, config),
+      Object.assign(this.#function(FunctionName)!.latest, config, { LastUpdateStatus: "Successful" }),
     PublishVersion: ({ FunctionName }) => {
       const { latest, versions } = this.#function(FunctionName)!
-      versions.push({ ...latest })
-      return { Version: String(versions.length) }
+      const version = { ...latest, Version: String(versions.length + 1), LastModified: new Date().toISOString() }
+      versions.push(version)
+      return version
     },
+    ListVersionsByFunction: ({ FunctionName }) => ({
+      Versions: [{ Version: "$LATEST" }, ...this.#function(FunctionName)!.versions.filter(({ deleted }) => !deleted)],
+    }),
     CreateAlias: ({ FunctionName, FunctionVersion }) => void (this.#function(FunctionName)!.alias = FunctionVersion),
     UpdateAlias: ({ FunctionName, FunctionVersion }) => void (this.#function(FunctionName)!.alias = FunctionVersion),
     // Like Lambda, keep a function for as long as it has unfinished runs.
-    DeleteFunction: ({ FunctionName }) => {
+    DeleteFunction: ({ FunctionName, Qualifier }) => {
+      if (Qualifier) return void (this.#function(FunctionName)!.versions[Number(Qualifier) - 1]!.deleted = true)
       if (this.runs.some((run) => run.function === FunctionName))
         this.#function(FunctionName)!.latest.State = "Deleting"
       else this.functions.delete(FunctionName)
     },
     // One run per page, to exercise paging.
-    ListDurableExecutionsByFunction: ({ FunctionName, Statuses, Marker }) => {
-      if (Statuses?.[0] !== "RUNNING") throw new Error("FakeAws only lists unfinished runs")
+    ListDurableExecutionsByFunction: ({ FunctionName, Qualifier, Marker }) => {
       const index = Number(Marker ?? 0)
-      const all = this.runs.filter((run) => run.function === FunctionName)
+      const all = this.runs.filter((run) => run.function === FunctionName && (!Qualifier || run.version === Qualifier))
       return {
         DurableExecutions: all.slice(index, index + 1).map(({ arn }) => ({ DurableExecutionArn: arn })),
         ...(index + 1 < all.length && { NextMarker: String(index + 1) }),
       }
     },
     StopDurableExecution: ({ DurableExecutionArn }) => {
-      this.runs = this.runs.filter(({ arn }) => arn !== DurableExecutionArn)
+      const stopped = this.runs.find(({ arn }) => arn === DurableExecutionArn)!
+      this.runs = this.runs.filter((run) => run !== stopped)
+      const left = this.runs.some((run) => run.function === stopped.function)
+      if (!left && this.functions.get(stopped.function)?.latest.State === "Deleting") {
+        this.functions.delete(stopped.function)
+      }
       return {}
     },
+
+    CreateLogGroup: ({ logGroupName }) => {
+      if (this.logGroups.has(logGroupName)) fail("ResourceAlreadyExistsException")
+      this.logGroups.set(logGroupName, undefined)
+    },
+    PutRetentionPolicy: ({ logGroupName, retentionInDays }) => void this.logGroups.set(logGroupName, retentionInDays),
 
     GetRole: ({ RoleName }) => {
       const role = this.#role(RoleName)!

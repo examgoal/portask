@@ -1,6 +1,6 @@
 # @portask/cli
 
-The `portask` command and local dashboard for [portask](https://github.com/examgoal/portask#readme).
+The `portask` command and local dashboard for [portask](https://examgoal.github.io/portask/).
 
 ```sh
 npm install portask @portask/aws
@@ -16,7 +16,7 @@ npm install -D @portask/cli
 | `npx portask deploy`                   | Deploys your tasks to AWS Lambda. Try `--dry-run` first |
 | `npx portask destroy`                  | Deletes everything that was deployed for a stage        |
 
-Read the [guide](https://github.com/examgoal/portask/blob/main/docs/guide.md) or [Deploying to AWS](https://github.com/examgoal/portask/blob/main/docs/deploy-aws.md).
+See [every option](https://examgoal.github.io/portask/reference/cli/), or start with the [quickstart](https://examgoal.github.io/portask/start/quickstart/).
 
 ## License
 

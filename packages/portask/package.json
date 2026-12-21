@@ -3,7 +3,7 @@
   "version": "0.1.1",
   "description": "Typed, portable durable tasks for TypeScript. Write once, run on AWS Lambda durable functions.",
   "license": "MIT",
-  "homepage": "https://github.com/examgoal/portask#readme",
+  "homepage": "https://examgoal.github.io/portask/",
   "bugs": "https://github.com/examgoal/portask/issues",
   "repository": {
     "type": "git",
@@ -25,7 +25,8 @@
     "typescript"
   ],
   "files": [
-    "dist"
+    "dist",
+    "skills"
   ],
   "exports": {
     ".": {
@@ -82,7 +83,7 @@
     }
   },
   "scripts": {
-    "build": "tsdown",
+    "build": "tsdown && node scripts/copy-skills.mjs",
     "typecheck": "tsc --noEmit",
     "typecheck:ts7": "node ../../node_modules/typescript-7/bin/tsc --noEmit",
     "test": "vitest run"

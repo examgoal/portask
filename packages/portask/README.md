@@ -14,7 +14,7 @@ export const onboard = task({
   run: async ({ userId }, ctx) => {
     const user = await ctx.step("load user", () => db.users.get(userId))
 
-    await ctx.sleep("cool off", "3d") // costs nothing while it waits
+    await ctx.sleep("cool off", "3d") // no compute runs while it waits
 
     const { ok } = await ctx.waitForEvent("manager", approval, {
       timeout: "7d",
@@ -34,7 +34,7 @@ export const onboard = task({
 - **The same on your laptop.** `portask dev` replays tasks the way production does, so mistakes show up early.
 - **Portable.** Tasks don't import anything from a cloud. AWS Lambda works today, and Cloudflare Workflows is next.
 
-portask is new and has no production use behind it. See [what has been tested on AWS](https://github.com/examgoal/portask/blob/main/docs/deploy-aws.md#what-has-been-tested).
+portask is new. See [what has been tested](https://examgoal.github.io/portask/project/status/) before you rely on it.
 
 ## Get started
 
@@ -51,11 +51,10 @@ npx portask dev
 
 ## Learn more
 
-- [Guide](https://github.com/examgoal/portask/blob/main/docs/guide.md): steps, retries, events, schedules, parallel work, errors and the client
-- [How it works](https://github.com/examgoal/portask/blob/main/docs/how-it-works.md): replay, and why side effects belong in `ctx.step`
-- [Testing](https://github.com/examgoal/portask/blob/main/docs/testing.md): test week-long tasks in milliseconds
-- [Deploying to AWS](https://github.com/examgoal/portask/blob/main/docs/deploy-aws.md): settings, permissions and limits
-- [Writing an adapter](https://github.com/examgoal/portask/blob/main/docs/adapters.md): bring portask to another platform
+- [Documentation](https://examgoal.github.io/portask/)
+- [How it works](https://examgoal.github.io/portask/start/how-it-works/): replay, and why side effects belong in `ctx.step`
+- [Production checklist](https://examgoal.github.io/portask/operate/checklist/)
+- [Skills for AI agents](https://examgoal.github.io/portask/project/ai-agents/), also in this package's `skills` folder
 
 ## License
 

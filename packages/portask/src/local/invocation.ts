@@ -173,7 +173,12 @@ export class Scope implements DurableEngine {
         this.#invocation.host.save(record)
       }
       const { notify } = op
-      if (notify && !record.notified) await this.#attempt(record, op.retry, () => notify(record.token!))
+      if (notify && !record.notified) {
+        // An answer proves that the token arrived, even if `notify` then failed.
+        await this.#attempt(record, op.retry, async () => {
+          if (!record.arrived) await notify(record.token!).catch((error) => record.arrived ?? Promise.reject(error))
+        })
+      }
       record.notified = true
       record.wakeAt = record.timeoutAt!
       await this.#wait(record, () => record.arrived !== undefined || this.#now() >= record.timeoutAt!)
@@ -242,6 +247,14 @@ export class Scope implements DurableEngine {
     }) as Promise<Json[]>
   }
 
+  finish(): void {
+    const left = this.#stopped ? undefined : this.#recorded[this.#position]
+    if (left === undefined) return
+    const error = tookAnotherPath(this.#invocation.records.get(left), "returns")
+    this.#invocation.fail(error)
+    throw error
+  }
+
   #now(): number {
     return this.#invocation.host.now()
   }
@@ -258,14 +271,7 @@ export class Scope implements DurableEngine {
     const known = this.#invocation.records.get(op.id)
     if ((expected ?? op.id) !== op.id || (known && (known.index !== index || known.type !== type))) {
       const before = expected && this.#invocation.records.get(expected)
-      this.#invocation.fail(
-        new NonDeterminismError(
-          `The task took a different path when it was replayed. ` +
-            `${before ? `It ran ${before.type} "${before.name}" here before` : "It had nothing here before"}, ` +
-            `and now runs ${type} "${op.name}". Move anything random or time-based into ctx.step. ` +
-            "If you changed the code while this run was in progress, start a new run.",
-        ),
-      )
+      this.#invocation.fail(tookAnotherPath(before || undefined, `runs ${type} "${op.name}"`))
       return never()
     }
     const record = this.#record(type, op, this.#parentId, index)
@@ -318,6 +324,15 @@ export class Scope implements DurableEngine {
     }
     record.endedAt = this.#now()
     this.#invocation.host.save(record)
+    if (record.type === "fan-out" && outcome.error) this.#abandon(record)
+  }
+
+  /** Ends what the other branches of a failed fan-out were waiting for, because nothing will read it. */
+  #abandon(fanOut: OperationRecord): void {
+    for (const record of this.#invocation.records.values()) {
+      if (record.endedAt !== undefined || !record.id.startsWith(`${fanOut.id}/`)) continue
+      this.#settle(record, { error: { name: "PortaskError", message: "Stopped because another branch failed" } })
+    }
   }
 
   async #wait(record: OperationRecord, ready: () => boolean): Promise<void> {
@@ -331,7 +346,7 @@ export class Scope implements DurableEngine {
   async #attempt<T>(record: OperationRecord, retry: ResolvedRetryPolicy, run: () => Promise<T>): Promise<T> {
     while (true) {
       if (record.wakeAt !== undefined) {
-        await this.#wait(record, () => this.#now() >= record.wakeAt!)
+        await this.#wait(record, () => record.arrived !== undefined || this.#now() >= record.wakeAt!)
         delete record.wakeAt
       }
       record.status = "running"
@@ -349,6 +364,15 @@ export class Scope implements DurableEngine {
       }
     }
   }
+}
+
+function tookAnotherPath(before: OperationRecord | undefined, now: string): NonDeterminismError {
+  return new NonDeterminismError(
+    `The task took a different path when it was replayed. ` +
+      `${before ? `It ran ${before.type} "${before.name}" here before` : "It had nothing here before"}, ` +
+      `and now ${now}. Move anything random or time-based into ctx.step. ` +
+      "If you changed the code while this run was in progress, start a new run.",
+  )
 }
 
 function arrivedResult({ arrived }: OperationRecord): Json {

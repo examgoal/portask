@@ -63,6 +63,10 @@ export const targetFlags = {
   region: { type: "string", value: "name", about: "AWS region. Default: the one your AWS setup uses" },
 } as const satisfies Flags
 
+export const jsonFlag = {
+  json: { type: "boolean", about: "Print JSON, for scripts" },
+} as const satisfies Flags
+
 export function wholeNumber(name: string, value: string | undefined, fallback: number, max: number): number {
   if (value === undefined) return fallback
   const number = Number(value)

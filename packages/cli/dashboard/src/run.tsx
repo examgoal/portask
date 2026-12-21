@@ -16,7 +16,8 @@ const TYPE_LABELS: Record<OperationNode["type"], string> = {
 const INTERNAL: Record<string, string> = {
   $now: "ctx.now()",
   $uuid: "ctx.uuid()",
-  $parse: "parsed value",
+  $parse: "validation",
+  "$on-failure": "onFailure",
   "$schedule-input": "schedule input",
 }
 
@@ -28,7 +29,8 @@ export function RunView({ run, operations, logs, task, now }: RunDetail & { task
     setError(undefined)
   }, [run.id])
   const start = async (input?: any) => {
-    const { runId } = await api.start(run.taskId, input === undefined ? { portask: 1 } : { portask: 1, input })
+    const { input: _, ...payload } = run.payload
+    const { runId } = await api.start(run.taskId, input === undefined ? payload : { portask: 1, input })
     location.hash = routeTo(task, runId)
   }
   const { input } = run.payload
@@ -42,7 +44,13 @@ export function RunView({ run, operations, logs, task, now }: RunDetail & { task
         <h1 class="mono">{run.taskId}</h1>
         <Mark state={stateOf(run)} label />
         <div class="actions">
-          <button type="button" onClick={() => (input === undefined ? start() : setRerun(true))}>
+          <button
+            type="button"
+            onClick={() => {
+              if (input === undefined) start().catch((cause) => setError(cause.message))
+              else setRerun(true)
+            }}
+          >
             Run again
           </button>
           {run.status === "running" && (

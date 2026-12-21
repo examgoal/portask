@@ -10,12 +10,13 @@ import {
   SerializationError,
   StepFailedError,
   StepTimeoutError,
+  serializeError,
   TaskCallError,
   TaskUsageError,
 } from "../errors.ts"
 import type { AnyEvent } from "../event.ts"
 import { resolveRetry } from "../retry.ts"
-import { parse, type Schema } from "../schema.ts"
+import { isUnchecked, parse, type Schema } from "../schema.ts"
 import type { AnyTask } from "../task.ts"
 import {
   type DurableEngine,
@@ -45,14 +46,24 @@ export async function runTask(task: AnyTask, host: TaskHost): Promise<Json> {
     ...(envelope.scheduledAt && { scheduledAt: new Date(envelope.scheduledAt) }),
   }
   const ctx = new Context(task, host, run, host.engine, "")
-  const input = await ctx.resolveInput(envelope)
-  const output = await task.run(input, ctx)
-  ctx.assertIdle()
-  return encode(output, `output of task "${task.id}"`)
+  let input: unknown
+  try {
+    input = await ctx.resolveInput(envelope)
+    const output = await task.run(input, ctx)
+    ctx.finish()
+    return encode(output, `output of task "${task.id}"`)
+  } catch (error) {
+    await ctx.reportFailure(error, input)
+    throw error
+  }
 }
 
+/** The name of the operation that validates an input or an event's payload. */
+export const PARSE = "$parse"
 const ONCE = resolveRetry(false)
 const MAX_NAME_LENGTH = 100
+/** The longest time a JavaScript timer can wait. */
+const MAX_TIMER_MS = 2 ** 31 - 1
 
 class Context implements TaskContext {
   readonly run: RunInfo
@@ -78,11 +89,18 @@ class Context implements TaskContext {
   step(name: string, ...args: unknown[]): Promise<any> {
     const [options, fn] = (args.length > 1 ? args : [{}, args[0]]) as [StepOptions, (info: StepInfo) => unknown]
     return this.#operation("step", name, async (op) => {
-      const timeoutMs = options.timeout && durationToMs(options.timeout)
+      const timeoutMs = options.timeout === undefined ? Number.POSITIVE_INFINITY : durationToMs(options.timeout)
+      if (options.timeout !== undefined && timeoutMs > MAX_TIMER_MS) {
+        throw new TaskUsageError(`The timeout of step "${name}" can be at most 24 days, got "${options.timeout}"`)
+      }
       return decode(
-        await this.#step(op, resolveRetry(this.#task.retry, options.retry), async (attempt) => {
+        await this.#step(op, resolveRetry(this.#task.retry, options.retry), async ({ timeLimit, ...attempt }) => {
           const info = { ...attempt, idempotencyKey: this.#keyFor(op) }
-          const result = timeoutMs ? await withTimeout(name, options.timeout!, timeoutMs, info, fn) : await fn(info)
+          const limit =
+            timeLimit && timeLimit.ms < timeoutMs
+              ? timeLimit
+              : options.timeout !== undefined && { ms: timeoutMs, reason: `took longer than ${options.timeout}` }
+          const result = limit ? await withTimeout(name, limit, info, fn) : await fn(info)
           return encode(result, `result of step "${name}"`)
         }),
       )
@@ -188,9 +206,28 @@ class Context implements TaskContext {
     return this.#parse(schema, json ?? encode(undefined), `input for task "${this.#task.id}"`, "$input")
   }
 
-  assertIdle(): void {
+  /** Call when the function that uses this context has returned. */
+  finish(): void {
     if (this.#running) {
       throw new TaskUsageError(`${this.#running} was still running when its function returned. Add "await".`)
+    }
+    this.#engine.finish?.()
+  }
+
+  /** Runs the task's `onFailure`, whose own failure must not hide the original one. */
+  async reportFailure(thrown: unknown, input: unknown): Promise<void> {
+    const { onFailure, retry, id } = this.#task
+    // An operation is only still running after a mistake such as a missing `await`.
+    if (!onFailure || this.#running) return
+    const error = thrown instanceof Error ? thrown : deserializeError(serializeError(thrown))
+    try {
+      await this.#step({ id: "$on-failure", name: "$on-failure" }, resolveRetry(retry), async ({ log }) => {
+        await onFailure({ error, input, run: this.run, log })
+        return null
+      })
+    } catch (failure) {
+      if (!(failure instanceof StepFailedError)) throw failure
+      this.log.error(`onFailure of task "${id}" failed: ${failure.cause.message}`)
     }
   }
 
@@ -245,7 +282,7 @@ class Context implements TaskContext {
         run: async (engine: DurableEngine) => {
           const child = new Context(this.#task, this.#host, this.run, engine, `${op.id}/${index}/`)
           const result = await fn(child)
-          child.assertIdle()
+          child.finish()
           return encode(result, `result of branch ${index} of ctx.${method}("${name}")`)
         },
       }))
@@ -259,21 +296,31 @@ class Context implements TaskContext {
   }
 
   /**
-   * Validates a stored value. A schema can add defaults such as "now", so when parsing changes the
-   * value, the result is recorded and later replays read that instead.
+   * Validates a stored value once and records the outcome. A later replay could come to another one,
+   * because a schema can add a default such as "now" or require a date in the future.
    */
   async #parse(schema: Schema, json: Json, what: string, id: string): Promise<unknown> {
-    const parsed = await parse(schema, decode(json), what)
-    let encoded: Json
+    if (isUnchecked(schema)) return decode(json)
+    const execute = async (): Promise<Json> => {
+      const parsed = await parse(schema, decode(json), what)
+      try {
+        const value = encode(parsed, what)
+        return isDeepStrictEqual(value, json) ? { same: true } : { value }
+      } catch (error) {
+        if (error instanceof SerializationError) return { again: true }
+        throw error
+      }
+    }
     try {
-      encoded = encode(parsed, what)
+      const op = { id: `${id}:parsed`, name: PARSE, retry: resolveRetry(this.#task.retry) }
+      const outcome = (await this.#engine.step({ ...op, execute })) as { same?: true; again?: true; value: Json }
+      // A transform may make something that can't be stored, such as a URL.
+      if (outcome.again) return await parse(schema, decode(json), what)
+      return decode(outcome.same ? json : outcome.value)
     } catch (error) {
-      // A transform may produce something that can't be stored, such as a URL. Parse it every time.
-      if (error instanceof SerializationError) return parsed
+      if (error instanceof OperationError) throw deserializeError(error.error)
       throw error
     }
-    if (isDeepStrictEqual(encoded, json)) return parsed
-    return decode(await this.#step({ id: `${id}:parsed`, name: "$parse" }, ONCE, async () => encoded))
   }
 
   #keyFor(op: Operation): string {
@@ -287,8 +334,7 @@ function envelopeFor(task: AnyTask, input: unknown): Envelope {
 
 async function withTimeout(
   name: string,
-  timeout: Duration,
-  timeoutMs: number,
+  { ms, reason }: { ms: number; reason: string },
   info: StepInfo,
   fn: (info: StepInfo) => unknown,
 ): Promise<unknown> {
@@ -296,10 +342,10 @@ async function withTimeout(
   let timer: NodeJS.Timeout | undefined
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      const error = new StepTimeoutError(`Step "${name}" took longer than ${timeout}`)
+      const error = new StepTimeoutError(`Step "${name}" ${reason}`)
       controller.abort(error)
       reject(error)
-    }, timeoutMs)
+    }, ms)
   })
   try {
     return await Promise.race([fn({ ...info, signal: AbortSignal.any([info.signal, controller.signal]) }), expired])

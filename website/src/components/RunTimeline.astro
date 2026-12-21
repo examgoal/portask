@@ -1,0 +1,123 @@
+---
+/** The run that the code beside it makes, with the time each part takes. */
+const rows = [
+  { state: "done", name: "load user", kind: "step", time: "0.2s", note: "Recorded. Never runs twice once it is done." },
+  { state: "wait", name: "cool off", kind: "sleep", time: "3 days", note: "Nothing is running." },
+  { state: "wait", name: "manager", kind: "event", time: "19 hours", note: "Waits until someone answers." },
+  { state: "done", name: "send-email", kind: "task", time: "0.9s", note: "Another task, with its own retries." },
+] as const
+---
+
+<figure class="run not-content">
+  <figcaption>
+    <span class="id">onboard-user</span>
+    <span class="status">completed</span>
+  </figcaption>
+  <ol>
+    {
+      rows.map(({ state, name, kind, time, note }) => (
+        <li class={state}>
+          <span class="name">{name}</span>
+          <span class="kind">{kind}</span>
+          <span class="time">{time}</span>
+          <span class="note">{note}</span>
+        </li>
+      ))
+    }
+  </ol>
+  <p><span>3 days, 19 hours</span> from start to end. <span>About 2 seconds</span> of compute.</p>
+</figure>
+
+<style>
+  .run {
+    margin: 0;
+    padding: 1.25rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.5rem;
+    background: var(--sl-color-bg-nav);
+    font-size: var(--sl-text-sm);
+  }
+  figcaption {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 1.25rem;
+    font-family: var(--sl-font-mono);
+  }
+  .id {
+    color: var(--sl-color-white);
+    font-weight: 600;
+  }
+  .status {
+    color: var(--run-done);
+  }
+  ol {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  li {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto auto 1fr;
+    gap: 0 0.6rem;
+    padding: 0 0 1.25rem 1.75rem;
+  }
+  li::before {
+    content: "";
+    position: absolute;
+    left: 0.125rem;
+    top: 0.4rem;
+    width: 0.7rem;
+    height: 0.7rem;
+    border-radius: 50%;
+    background: var(--state);
+  }
+  li::after {
+    content: "";
+    position: absolute;
+    left: 0.4rem;
+    top: 1.35rem;
+    bottom: -0.15rem;
+    border-left: 2px var(--line, solid) var(--state);
+  }
+  li:last-child::after {
+    display: none;
+  }
+  .done {
+    --state: var(--run-done);
+  }
+  .wait {
+    --state: var(--run-wait);
+    --line: dashed;
+  }
+  .wait::before {
+    background: transparent;
+    border: 2px solid var(--state);
+  }
+  .name {
+    color: var(--sl-color-white);
+    font-family: var(--sl-font-mono);
+  }
+  .kind,
+  .note {
+    color: var(--sl-color-gray-3);
+  }
+  .time {
+    justify-self: end;
+    color: var(--state);
+    font-variant-numeric: tabular-nums;
+  }
+  .note {
+    grid-column: 1 / -1;
+  }
+  figure > p {
+    margin: 0;
+    padding-top: 1rem;
+    border-top: 1px solid var(--sl-color-gray-5);
+    color: var(--sl-color-gray-3);
+  }
+  figure > p span {
+    color: var(--sl-color-white);
+    font-weight: 600;
+  }
+</style>

@@ -1,3 +1,4 @@
+import { CloudWatchLogsClient, CreateLogGroupCommand, PutRetentionPolicyCommand } from "@aws-sdk/client-cloudwatch-logs"
 import {
   AttachRolePolicyCommand,
   CreateRoleCommand,
@@ -21,6 +22,7 @@ import {
   ListDurableExecutionsByFunctionCommand,
   ListFunctionsCommand,
   ListTagsCommand,
+  ListVersionsByFunctionCommand,
   PublishVersionCommand,
   StopDurableExecutionCommand,
   UpdateAliasCommand,
@@ -48,7 +50,6 @@ import {
   type Location,
   RUNTIME,
   roleName,
-  rolePolicy,
   scheduleGroup,
   tagsFor,
   trustPolicy,
@@ -56,6 +57,7 @@ import {
 
 export interface Clients {
   lambda: Pick<LambdaClient, "send">
+  logs: Pick<CloudWatchLogsClient, "send">
   iam: Pick<IAMClient, "send">
   scheduler: Pick<SchedulerClient, "send">
   sts: Pick<STSClient, "send">
@@ -63,13 +65,17 @@ export interface Clients {
 }
 
 export async function createClients(region?: string): Promise<Clients> {
-  const config = region ? { region } : {}
+  const base = region ? { region } : {}
+  // A deploy makes many calls at once, and AWS allows only a few of some of them per second.
+  const config = { ...base, maxAttempts: 10, retryMode: "adaptive" }
   const lambda = new LambdaClient(config)
   return {
     lambda,
+    logs: new CloudWatchLogsClient(config),
     iam: new IAMClient(config),
     scheduler: new SchedulerClient(config),
-    sts: new STSClient(config),
+    // The first call. Without a connection it should fail soon.
+    sts: new STSClient(base),
     region: await lambda.config.region(),
   }
 }
@@ -83,6 +89,8 @@ export interface ExistingFunction {
   hasAlias: boolean
   /** Lambda deletes durable functions in the background and keeps listing them until it is done. */
   deleting: boolean
+  /** Lambda could not create it, for example because of a wrong subnet. It can't be repaired. */
+  broken: boolean
 }
 
 export interface ExistingSchedule {
@@ -91,17 +99,24 @@ export interface ExistingSchedule {
   timezone: string
   roleArn: string
   targetArn: string
+  deadLetterArn: string | undefined
 }
 
 export interface ExistingRole {
   arn: string
-  upToDate: boolean
+  /** Whether its trust and permissions are those given. */
+  matches(policy: string): boolean
   attached: string[]
 }
 
 const POLICY_NAME = "portask"
 const RETRY_DELAY_MS = 2_000
 const MAX_WAIT_MS = 120_000
+/** A run shows up in Lambda's lookups about a second after it was accepted. */
+const LOOKUP_DELAY_MS = 2_000
+/** Lambda may hold an accepted run back for hours, on the version that was live at the time. */
+const OLD_VERSION_MS = 24 * 3_600_000
+const UNFINISHED = ["RUNNING", "PAUSING", "PAUSED"] as const
 
 /** Everything the deployer asks of AWS. Holds no decisions, only calls. */
 export class Cloud {
@@ -154,6 +169,7 @@ export class Cloud {
         tags,
         hasAlias: live !== undefined,
         deleting: current.State === "Deleting",
+        broken: current.State === "Failed" && !live,
         ...(liveFingerprint && { liveFingerprint }),
       }
       return [found]
@@ -163,7 +179,8 @@ export class Cloud {
 
   async createFunction(desired: DesiredFunction, zip: Uint8Array, roleArn: string): Promise<void> {
     const { lambda } = this.#clients
-    await this.#untilRoleWorks(() =>
+    await this.#keepLogs(desired)
+    const { CodeSha256: code } = await this.#untilRoleWorks(() =>
       lambda.send(
         new CreateFunctionCommand({
           ...configuration(desired, roleArn),
@@ -173,13 +190,27 @@ export class Cloud {
         }),
       ),
     )
-    await this.#publish(desired, false)
+    await this.#publish(desired, code, false)
+  }
+
+  /** Replaces a function that Lambda could not create. Nothing has ever run on it. */
+  async recreateFunction(desired: DesiredFunction, zip: Uint8Array, roleArn: string): Promise<void> {
+    const { lambda } = this.#clients
+    await orMissing(lambda.send(new DeleteFunctionCommand({ FunctionName: desired.name })))
+    for (let waited = 0; waited < MAX_WAIT_MS; waited += RETRY_DELAY_MS) {
+      const left = await orMissing(lambda.send(new GetFunctionConfigurationCommand({ FunctionName: desired.name })))
+      if (!left) return this.createFunction(desired, zip, roleArn)
+      await this.#pause(RETRY_DELAY_MS)
+    }
+    throw new PortaskError("AWS is still deleting what an earlier deploy left behind. Try again in a few minutes.")
   }
 
   async updateFunction(desired: DesiredFunction, zip: Uint8Array, roleArn: string, hasAlias: boolean): Promise<void> {
     const { lambda } = this.#clients
-    await this.#settled(desired.name)
-    await lambda.send(
+    await this.#keepLogs(desired)
+    // Whether an earlier update failed doesn't matter, because this one replaces it.
+    await this.#settled(desired.name, { allowFailed: true })
+    const { CodeSha256: code } = await lambda.send(
       new UpdateFunctionCodeCommand({
         FunctionName: desired.name,
         ZipFile: zip,
@@ -190,54 +221,123 @@ export class Cloud {
     await this.#untilRoleWorks(() =>
       lambda.send(new UpdateFunctionConfigurationCommand(configuration(desired, roleArn))),
     )
-    await this.#publish(desired, hasAlias)
+    await this.#publish(desired, code, hasAlias)
+    await this.#deleteOldVersions(desired.name)
   }
 
   /** Freezes the uploaded code as a version, then moves the alias, which is the moment it goes live. */
-  async #publish({ name }: DesiredFunction, hasAlias: boolean): Promise<void> {
+  async #publish(desired: DesiredFunction, code: string | undefined, hasAlias: boolean): Promise<void> {
     const { lambda } = this.#clients
+    const { name } = desired
     await this.#settled(name)
-    const { Version: version } = await lambda.send(new PublishVersionCommand({ FunctionName: name }))
-    await this.#settled(name, version!)
+    const published = await lambda.send(new PublishVersionCommand({ FunctionName: name }))
+    // Code and settings are uploaded one after the other, so another deploy can get in between.
+    if (published.CodeSha256 !== code || published.Description !== description(desired)) {
+      throw new PortaskError("Another deploy changed it at the same time. Run this deploy again.")
+    }
+    const { Version: version } = published
+    await this.#settled(name, { qualifier: version! })
     const alias = { FunctionName: name, Name: ALIAS, FunctionVersion: version! }
     await lambda.send(hasAlias ? new UpdateAliasCommand(alias) : (new CreateAliasCommand(alias) as never))
   }
 
+  /** Creates the log group before Lambda does, because Lambda's would keep everything forever. */
+  async #keepLogs({ name, logRetentionDays }: DesiredFunction): Promise<void> {
+    if (logRetentionDays === false) return
+    const { logs } = this.#clients
+    const logGroupName = `/aws/lambda/${name}`
+    await logs.send(new CreateLogGroupCommand({ logGroupName })).catch((error) => {
+      if (error.name !== "ResourceAlreadyExistsException") throw error
+    })
+    await logs.send(new PutRetentionPolicyCommand({ logGroupName, retentionInDays: logRetentionDays }))
+  }
+
+  /**
+   * Each deploy leaves a copy of the code behind, and all functions of an account share one quota for
+   * that. A version can go once its runs have ended and are past their retention.
+   */
+  async #deleteOldVersions(name: string): Promise<void> {
+    const { lambda } = this.#clients
+    try {
+      const versions: { number: number; published: number }[] = []
+      let marker: string | undefined
+      do {
+        const page = await lambda.send(
+          new ListVersionsByFunctionCommand({ FunctionName: name, ...(marker && { Marker: marker }) }),
+        )
+        for (const { Version, LastModified } of page.Versions ?? []) {
+          if (Version !== "$LATEST") versions.push({ number: Number(Version), published: Date.parse(LastModified!) })
+        }
+        marker = page.NextMarker
+      } while (marker)
+      versions.sort((a, b) => a.number - b.number)
+      const replaced = versions.filter((_, index) => {
+        const next = versions[index + 1]
+        return next && Date.now() - next.published > OLD_VERSION_MS
+      })
+      await mapLimit(replaced, async ({ number }) => {
+        const version = { FunctionName: name, Qualifier: String(number) }
+        const { DurableExecutions: runs } = await lambda.send(
+          new ListDurableExecutionsByFunctionCommand({ ...version, MaxItems: 1 }),
+        )
+        if (runs?.length === 0) await lambda.send(new DeleteFunctionCommand(version))
+      })
+    } catch {
+      // The deploy itself is done. The next one tries again.
+    }
+  }
+
   /** Lambda applies changes in the background and rejects new ones until it is done. */
-  async #settled(name: string, qualifier?: string): Promise<void> {
+  async #settled(
+    name: string,
+    { qualifier, allowFailed = false }: { qualifier?: string; allowFailed?: boolean } = {},
+  ): Promise<void> {
     for (let waited = 0; waited < MAX_WAIT_MS; waited += RETRY_DELAY_MS) {
       const state = await this.#clients.lambda.send(
         new GetFunctionConfigurationCommand({ FunctionName: name, ...(qualifier && { Qualifier: qualifier }) }),
       )
-      if (state.State === "Failed" || state.LastUpdateStatus === "Failed") {
-        throw new PortaskError(`Lambda could not set up ${name}: ${state.LastUpdateStatusReason ?? state.StateReason}`)
+      if (!allowFailed && (state.State === "Failed" || state.LastUpdateStatus === "Failed")) {
+        throw new PortaskError(`Lambda could not set it up: ${state.LastUpdateStatusReason ?? state.StateReason}`)
       }
       if (state.State !== "Pending" && state.LastUpdateStatus !== "InProgress") return
       await this.#pause(RETRY_DELAY_MS)
     }
-    throw new PortaskError(`Lambda did not finish setting up ${name} in two minutes`)
+    throw new PortaskError("Lambda did not finish setting it up in two minutes")
   }
 
-  /** A new role takes a few seconds to be usable. AWS only says that it can't be assumed. */
+  /**
+   * A new role or permission takes a few seconds to work everywhere. Until then AWS says that the role
+   * can't be assumed, or that it lacks a permission for the function's network or encryption key.
+   */
   async #untilRoleWorks<T>(run: () => Promise<T>): Promise<T> {
     for (let waited = 0; ; waited += RETRY_DELAY_MS) {
       try {
         return await run()
       } catch (error) {
-        const notYet = /assume/i.test((error as Error).message) && waited < 30_000
+        const notYet = /assume|CreateNetworkInterface|CreateGrant/i.test((error as Error).message) && waited < 30_000
         if (!notYet) throw error
         await this.#pause(RETRY_DELAY_MS)
       }
     }
   }
 
-  /** Stops unfinished runs first, because Lambda would keep the function until they end by themselves. */
+  /** Stops unfinished runs too, because Lambda would keep the function until they end by themselves. */
   async deleteFunction(name: string): Promise<void> {
-    await this.#stopRuns(name)
+    await this.stopRuns(name)
     await orMissing(this.#clients.lambda.send(new DeleteFunctionCommand({ FunctionName: name })))
+    // Catches a run that was started just before the delete.
+    await this.#pause(LOOKUP_DELAY_MS)
+    await this.stopRuns(name)
   }
 
-  async #stopRuns(name: string): Promise<void> {
+  async stopRuns(name: string): Promise<void> {
+    const reason = { ErrorType: "PortaskError", ErrorMessage: "The task was deleted" }
+    await mapLimit(await this.unfinishedRuns(name), (DurableExecutionArn) =>
+      orMissing(this.#clients.lambda.send(new StopDurableExecutionCommand({ DurableExecutionArn, Error: reason }))),
+    )
+  }
+
+  async unfinishedRuns(name: string): Promise<string[]> {
     const { lambda } = this.#clients
     const arns: string[] = []
     let marker: string | undefined
@@ -246,7 +346,7 @@ export class Cloud {
         lambda.send(
           new ListDurableExecutionsByFunctionCommand({
             FunctionName: name,
-            Statuses: ["RUNNING"],
+            Statuses: [...UNFINISHED],
             ...(marker && { Marker: marker }),
           }),
         ),
@@ -254,10 +354,7 @@ export class Cloud {
       arns.push(...(page?.DurableExecutions ?? []).map(({ DurableExecutionArn }) => DurableExecutionArn!))
       marker = page?.NextMarker
     } while (marker)
-    const reason = { ErrorType: "PortaskError", ErrorMessage: "The task was deleted" }
-    await mapLimit(arns, (DurableExecutionArn) =>
-      orMissing(lambda.send(new StopDurableExecutionCommand({ DurableExecutionArn, Error: reason }))),
-    )
+    return arns
   }
 
   async getRole(): Promise<ExistingRole | undefined> {
@@ -277,14 +374,13 @@ export class Cloud {
     ])
     return {
       arn: role.Role!.Arn!,
-      upToDate:
-        sameJson(policy?.PolicyDocument, rolePolicy(this.#target, this.location)) &&
-        sameJson(role.Role!.AssumeRolePolicyDocument, trustPolicy),
+      matches: (wanted) =>
+        sameJson(policy?.PolicyDocument, wanted) && sameJson(role.Role!.AssumeRolePolicyDocument, trustPolicy),
       attached: (attached.AttachedPolicies ?? []).map(({ PolicyArn }) => PolicyArn!).sort(),
     }
   }
 
-  async putRole(existing: ExistingRole | undefined, policies: string[]): Promise<string> {
+  async putRole(existing: ExistingRole | undefined, policy: string, policies: string[]): Promise<string> {
     const { iam } = this.#clients
     const RoleName = this.roleName
     let arn = existing?.arn
@@ -305,7 +401,7 @@ export class Cloud {
       new PutRolePolicyCommand({
         RoleName,
         PolicyName: POLICY_NAME,
-        PolicyDocument: rolePolicy(this.#target, this.location),
+        PolicyDocument: policy,
       }),
     )
     const attached = existing?.attached ?? []
@@ -348,6 +444,7 @@ export class Cloud {
         timezone: schedule.ScheduleExpressionTimezone ?? "UTC",
         roleArn: schedule.Target?.RoleArn ?? "",
         targetArn: schedule.Target?.Arn ?? "",
+        deadLetterArn: schedule.Target?.DeadLetterConfig?.Arn,
       }
     })
     // Leave alone anything else that lives in a group with this name.
@@ -364,7 +461,11 @@ export class Cloud {
     )
   }
 
-  async putSchedule(desired: DesiredSchedule, targetArn: string, roleArn: string, exists: boolean): Promise<void> {
+  async putSchedule(
+    desired: DesiredSchedule,
+    target: Pick<ExistingSchedule, "targetArn" | "roleArn" | "deadLetterArn">,
+    exists: boolean,
+  ): Promise<void> {
     const schedule = {
       GroupName: scheduleGroup(this.#target),
       Name: desired.name,
@@ -372,8 +473,9 @@ export class Cloud {
       ScheduleExpressionTimezone: desired.timezone,
       FlexibleTimeWindow: { Mode: "OFF" as const },
       Target: {
-        Arn: targetArn,
-        RoleArn: roleArn,
+        Arn: target.targetArn,
+        RoleArn: target.roleArn,
+        ...(target.deadLetterArn && { DeadLetterConfig: { Arn: target.deadLetterArn } }),
         // Scheduler fills in the time. The task works out its input from it.
         Input: JSON.stringify({ portask: 1, scheduledAt: "<aws.scheduler.scheduled-time>" }),
       },
@@ -412,24 +514,27 @@ export class Cloud {
 function configuration(desired: DesiredFunction, roleArn: string) {
   return {
     FunctionName: desired.name,
-    Description: `portask task ${desired.taskId} [${desired.fingerprint}]`,
+    Description: description(desired),
     Runtime: RUNTIME,
     Handler: "index.handler",
     Role: roleArn,
     MemorySize: desired.memory,
     Timeout: desired.timeout,
     Environment: { Variables: desired.environment },
+    // An empty ARN removes it.
+    DeadLetterConfig: { TargetArn: desired.deadLetterArn ?? "" },
     DurableConfig: { ExecutionTimeout: desired.executionTimeout, RetentionPeriodInDays: desired.retentionDays },
     // Empty lists take a function back out of a VPC.
     VpcConfig: { SubnetIds: desired.vpc?.subnetIds ?? [], SecurityGroupIds: desired.vpc?.securityGroupIds ?? [] },
   } as const
 }
 
+const description = ({ taskId, fingerprint }: DesiredFunction): string => `portask task ${taskId} [${fingerprint}]`
+
 const readFingerprint = (description: string | undefined): string | undefined =>
   /\[([0-9a-f]{32})\]$/.exec(description ?? "")?.[1]
 
-/** IAM returns policy documents URL-encoded, and may reorder them. */
-/** Compares policies. IAM returns their lists in a different order from one read to the next. */
+/** Compares policies. IAM returns them URL-encoded, with their lists in another order from one read to the next. */
 function sameJson(actual: string | undefined, expected: string): boolean {
   if (!actual) return false
   const unordered = (value: unknown): unknown => {
@@ -458,16 +563,26 @@ async function orMissing<T>(request: Promise<T>): Promise<T | undefined> {
   }
 }
 
-/** Lambda and IAM throttle bursts of management calls, so only a few run at once. */
+/**
+ * Lambda and IAM throttle bursts of management calls, so only a few run at once. After a failure
+ * nothing new starts, and it is thrown once the calls in progress are done.
+ */
 export async function mapLimit<T, R>(items: readonly T[], run: (item: T) => Promise<R>, limit = 4): Promise<R[]> {
   const results = new Array<R>(items.length)
   let next = 0
   const worker = async () => {
     while (next < items.length) {
       const index = next++
-      results[index] = await run(items[index]!)
+      try {
+        results[index] = await run(items[index]!)
+      } catch (error) {
+        next = items.length
+        throw error
+      }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+  const workers = await Promise.allSettled(Array.from({ length: Math.min(limit, items.length) }, worker))
+  const failed = workers.find((outcome) => outcome.status === "rejected")
+  if (failed) throw failed.reason
   return results
 }

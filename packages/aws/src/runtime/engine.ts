@@ -9,6 +9,7 @@ import {
   nextRetryDelay,
   type ResolvedRetryPolicy,
   type SleepOperation,
+  type StepAttempt,
   type StepOperation,
 } from "portask/adapter"
 import { RecordedError, toOperationError } from "./errors.ts"
@@ -18,10 +19,17 @@ export class LambdaEngine implements DurableEngine {
   readonly log: Logger
   readonly #context: DurableContext
   readonly #functionFor: (taskId: string) => string
+  /** How long the function may run, which is what was left when it started. */
+  readonly #timeoutMs: number
 
-  constructor(context: DurableContext, functionFor: (taskId: string) => string) {
+  constructor(
+    context: DurableContext,
+    functionFor: (taskId: string) => string,
+    timeoutMs = context.lambdaContext.getRemainingTimeInMillis(),
+  ) {
     this.#context = context
     this.#functionFor = functionFor
+    this.#timeoutMs = timeoutMs
     // The SDK's logger is already silent during replay.
     this.log = toLogger(context.logger)
   }
@@ -31,10 +39,26 @@ export class LambdaEngine implements DurableEngine {
       this.#context.step(
         op.name,
         ({ attempt, signal, logger }) =>
-          recording(() => op.execute({ attempt, signal, log: toLogger(logger as DurableLogger) })),
+          recording(() =>
+            op.execute({ attempt, signal, log: toLogger(logger as DurableLogger), ...this.#timeLimit() }),
+          ),
         { retryStrategy: retryStrategy(op.retry) },
       ),
     )
+  }
+
+  /**
+   * When a function runs out of time, Lambda starts it again and the step begins from the top, without
+   * counting an attempt. That helps a step that started late, but one that had most of the time would
+   * go around forever. So that one fails just before the end instead.
+   */
+  #timeLimit(): Pick<StepAttempt, "timeLimit"> {
+    const left = this.#context.lambdaContext.getRemainingTimeInMillis()
+    if (left < this.#timeoutMs / 2) return {}
+    const reason =
+      "was still running when the time limit of its Lambda function was about to end. " +
+      "Raise platform.aws.timeout of the task, or split the step."
+    return { timeLimit: { ms: left - Math.min(1_000, left / 10), reason } }
   }
 
   async sleep({ name, until }: SleepOperation): Promise<void> {
@@ -67,7 +91,8 @@ export class LambdaEngine implements DurableEngine {
         name,
         branches.map((branch) => ({
           name: branch.name,
-          func: (context: DurableContext) => recording(() => branch.run(new LambdaEngine(context, this.#functionFor))),
+          func: (context: DurableContext) =>
+            recording(() => branch.run(new LambdaEngine(context, this.#functionFor, this.#timeoutMs))),
         })),
         Number.isFinite(concurrency) ? { maxConcurrency: concurrency } : {},
       ),

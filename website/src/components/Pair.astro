@@ -1,0 +1,22 @@
+---
+/** Code on the left and what it does on the right. Stacks on narrow screens. */
+---
+
+<div class="pair"><slot /></div>
+
+<style>
+  .pair {
+    display: grid;
+    gap: 1.5rem;
+    align-items: start;
+  }
+  .pair > :global(*) {
+    margin-top: 0 !important;
+    min-width: 0;
+  }
+  @media (min-width: 60rem) {
+    .pair {
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    }
+  }
+</style>

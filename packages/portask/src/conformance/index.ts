@@ -73,6 +73,7 @@ export const conformanceCases: readonly ConformanceCase[] = [
       map: new Map([["a", new Set([1, 2])]]),
       big: 12345678901234567890n,
       bytes: new Uint8Array([0, 127, 255]),
+      buffer: Buffer.from("text"),
       list: [1, undefined, null, Number.NaN],
       nested: { $portask: "not a tag" },
     }
@@ -280,6 +281,39 @@ export const conformanceCases: readonly ConformanceCase[] = [
     }
   }),
 
+  define("validates input and events only once", () => {
+    const seen = new Map<string, number>()
+    const once = (what: string): Schema<{ n: number }> => ({
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        validate: (value) => {
+          const uses = (seen.get(what) ?? 0) + 1
+          seen.set(what, uses)
+          // Like a check that a date is in the future: true at first, but not after a long wait.
+          return uses > 1 ? { issues: [{ message: "Too late" }] } : { value: value as { n: number } }
+        },
+      },
+    })
+    return {
+      task: task({
+        id: "validate-once",
+        input: once("input"),
+        run: async ({ n }, ctx) => {
+          await ctx.sleep("first", "1h")
+          const answer = await ctx.waitForEvent("wait", event({ id: "checked", schema: once("event") }), {
+            timeout: "1h",
+          })
+          await ctx.sleep("second", "1h")
+          return n + answer.n
+        },
+      }),
+      input: { n: 1 },
+      events: { checked: { payload: { n: 2 } } },
+      output: 3,
+    }
+  }),
+
   define("fails the run when the input is invalid", () => {
     const schema: Schema<unknown, never> = {
       "~standard": {
@@ -403,6 +437,106 @@ export const conformanceCases: readonly ConformanceCase[] = [
       },
     }),
     output: "CardDeclined",
+  })),
+
+  define("forgets what the other branches of a failed fan-out waited for", () => ({
+    task: task({
+      id: "abandoned-branch",
+      retry: false,
+      run: async (_, ctx) => {
+        const failed = await ctx
+          .all("both", [
+            async (ctx) => ctx.sleep("short", "1h"),
+            async (ctx) =>
+              ctx.step("fail", () => {
+                throw new Error("no")
+              }),
+          ])
+          .catch(() => "failed")
+        // Longer than the wait that was left behind.
+        await ctx.sleep("long", "3h")
+        return failed
+      },
+    }),
+    output: "failed",
+  })),
+
+  define("retries and reports errors with very long messages", () => {
+    let attempts = 0
+    return {
+      task: task({
+        id: "long-error",
+        retry: { maxAttempts: 2, initialDelay: "1s" },
+        run: async (_, ctx) => {
+          try {
+            return await ctx.step("fail", () => {
+              attempts++
+              throw new Error(`response: ${"x".repeat(900_000)}`)
+            })
+          } catch (error) {
+            return (error as StepFailedError).cause.message.slice(0, 12)
+          }
+        },
+      }),
+      output: "response: xx",
+      check: () => assert.equal(attempts, 2),
+    }
+  }),
+
+  define("keeps the codes that tell errors apart", () => ({
+    task: task({
+      id: "error-codes",
+      retry: false,
+      run: async (_, ctx) => {
+        const error = await ctx
+          .step("fail", () => {
+            throw Object.assign(new CardDeclined("no funds"), { code: "card_declined", status: 402, secret: "s" })
+          })
+          .catch((error: StepFailedError) => error.cause as Error & { code?: string; status?: number })
+        // The same on the first pass and on the replay after this sleep.
+        await ctx.sleep("wait", "1s")
+        return [error.name, error.code, error.status, "secret" in error]
+      },
+    }),
+    output: ["CardDeclined", "card_declined", 402, false],
+  })),
+
+  define("calls onFailure once, with retries, and still fails", () => {
+    const calls: unknown[] = []
+    return {
+      task: task({
+        id: "on-failure",
+        input: unchecked<{ n: number }>(),
+        onFailure: ({ error, input, run }) => {
+          calls.push([error.message, input?.n, run.taskId])
+          if (calls.length === 1) throw new Error("try again")
+        },
+        run: async (_, ctx) => {
+          await ctx.sleep("wait", "1s")
+          throw new CardDeclined("no funds")
+        },
+      }),
+      input: { n: 1 },
+      check: (outcome) => {
+        assert.equal(errorOf(outcome).name, "CardDeclined")
+        const call = ["no funds", 1, "on-failure"]
+        assert.deepEqual(calls, [call, call])
+      },
+    }
+  }),
+
+  define("reports the original error when onFailure fails too", () => ({
+    task: task({
+      id: "on-failure-fails",
+      retry: false,
+      onFailure: () => {
+        throw new Error("the alert failed")
+      },
+      run: async () => {
+        throw new CardDeclined("no funds")
+      },
+    }),
+    check: (outcome) => assert.equal(errorOf(outcome).name, "CardDeclined"),
   })),
 
   define("replays large branch results", () => {

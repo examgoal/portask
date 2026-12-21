@@ -10,6 +10,8 @@
     "build": "pnpm -r --filter \"./packages/*\" run build",
     "typecheck": "pnpm -r --parallel run typecheck",
     "test": "pnpm -r --parallel --filter \"./packages/*\" run test",
+    "test:aws": "pnpm --filter @portask/aws test:live",
+    "check:docs": "node website/scripts/check-samples.mjs && node website/scripts/check-skills.mjs",
     "lint": "biome check .",
     "format": "biome check --write .",
     "changeset": "changeset",

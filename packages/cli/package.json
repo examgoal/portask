@@ -3,7 +3,7 @@
   "version": "0.1.1",
   "description": "The portask command: local dev server, dashboard and deploys.",
   "license": "MIT",
-  "homepage": "https://github.com/examgoal/portask#readme",
+  "homepage": "https://examgoal.github.io/portask/",
   "bugs": "https://github.com/examgoal/portask/issues",
   "repository": {
     "type": "git",

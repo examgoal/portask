@@ -1,11 +1,11 @@
 import { createClient, type RunStatus } from "portask"
-import { devUrl } from "../dev/index.ts"
+import { findDevServer } from "../dev/index.ts"
 import { UserError } from "../errors.ts"
 import { loadProject, loadTasks, type Project } from "../project.ts"
 import { columns, dim, elapsed, green, print, red, yellow } from "../ui.ts"
-import { command, targetFlags, wholeNumber } from "./command.ts"
+import { command, jsonFlag, targetFlags, wholeNumber } from "./command.ts"
 import { connect } from "./connect.ts"
-import { printOutcome } from "./trigger.ts"
+import { printOutcome, runToJson } from "./trigger.ts"
 
 interface Row {
   id: string
@@ -24,6 +24,7 @@ export const runs = command({
     task: { type: "string", value: "id", about: "Only runs of this task" },
     limit: { type: "string", value: "number", about: "How many to list. Default: 20" },
     cancel: { type: "boolean", about: "Cancel the given run" },
+    ...jsonFlag,
   },
   async run([id], values) {
     const project = await loadProject()
@@ -31,6 +32,7 @@ export const runs = command({
       const client = createClient(await connect(project, values))
       if (values.cancel) await client.runs.cancel(id)
       const run = await client.runs.get(id)
+      if (values.json) return print(runToJson(run))
       print(`${run.taskId} ${dim(`started ${run.startedAt.toLocaleString()}`)}`)
       printOutcome(run)
       return
@@ -41,6 +43,16 @@ export const runs = command({
     const rows = values.stage
       ? await listDeployed(project, values.stage, values.region, values.task, limit)
       : await listLocal(project, values.task)
+    if (values.json) {
+      const shown = rows.slice(0, limit).map(({ id, taskId, status, startedAt, endedAt }) => ({
+        id,
+        taskId,
+        status,
+        startedAt: new Date(startedAt),
+        ...(endedAt !== undefined && { endedAt: new Date(endedAt) }),
+      }))
+      return print(JSON.stringify(shown, null, 2))
+    }
     if (rows.length === 0) return print("No runs yet")
     print(
       columns(
@@ -59,12 +71,9 @@ export const runs = command({
 })
 
 async function listLocal(project: Project, task: string | undefined): Promise<Row[]> {
-  const url = new URL("/api/runs", await devUrl(project.root))
+  const url = new URL("/api/runs", await findDevServer(project))
   if (task) url.searchParams.set("task", task)
-  const response = await fetch(url).catch((cause) => {
-    throw new UserError(`Can't reach the dev server at ${url.origin}. Is "portask dev" running?`, { cause })
-  })
-  return ((await response.json()) as { data: Row[] }).data
+  return ((await (await fetch(url)).json()) as { data: Row[] }).data
 }
 
 async function listDeployed(

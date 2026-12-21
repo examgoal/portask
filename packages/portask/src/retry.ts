@@ -1,4 +1,4 @@
-import { type Duration, durationToMs } from "./duration.ts"
+import { type Duration, durationToMs, isDuration } from "./duration.ts"
 import { isNonRetryable, retryAfterOf } from "./errors.ts"
 
 export interface RetryPolicy {
@@ -52,7 +52,8 @@ export function nextRetryDelay(
 ): number | null {
   if (isNonRetryable(error) || failedAttempt >= policy.maxAttempts) return null
   const retryAfter = retryAfterOf(error)
-  if (retryAfter !== undefined) return durationToMs(retryAfter)
+  // Often made from a header, so it can be something like "NaNs". Then the usual delay applies.
+  if (isDuration(retryAfter)) return durationToMs(retryAfter)
   const delay = Math.min(policy.initialDelayMs * policy.backoff ** (failedAttempt - 1), policy.maxDelayMs)
   return Math.round(policy.jitter ? delay * (0.5 + random() / 2) : delay)
 }

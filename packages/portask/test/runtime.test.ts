@@ -97,6 +97,59 @@ describe("LocalRuntime", () => {
     })
   })
 
+  it("fails a run that leaves out recorded operations when it is replayed", async () => {
+    let passes = 0
+    const job = task({
+      id: "job",
+      run: async (_, ctx) => {
+        await ctx.step("first", () => 1)
+        // Depends on something that changes, so the second pass skips the sleep and what follows.
+        if (++passes > 1) return "skipped"
+        await ctx.sleep("wait", "1h")
+        return "done"
+      },
+    })
+    const { client, clock, runtime } = setup({ tasks: [job] })
+    const run = await client.trigger(job)
+    await runtime.idle()
+    clock.advance()
+    await runtime.idle()
+    expect(await client.runs.get(run)).toMatchObject({
+      status: "failed",
+      error: { name: "NonDeterminismError", message: expect.stringContaining('ran sleep "wait" here before') },
+    })
+  })
+
+  it("keeps an answer when the notify that delivered the token fails for good", async () => {
+    let token = ""
+    const ask = task({
+      id: "ask",
+      retry: false,
+      run: async (_, ctx) =>
+        ctx.waitForEvent("wait", approval, {
+          timeout: "1h",
+          notify: async (delivered) => {
+            token = delivered
+            await runtime.completeEvent(token, { ok: true })
+            throw new Error("the connection closed after sending")
+          },
+        }),
+    })
+    const { client, runtime } = setup({ tasks: [ask] })
+    const run = await client.trigger(ask)
+    await runtime.idle()
+    expect(await client.runs.get(run)).toMatchObject({ status: "completed", output: { ok: true } })
+    await expect(client.events.complete(approval, token, { ok: true })).rejects.toThrow(NotFoundError)
+  })
+
+  it("refuses a step timeout that no timer can hold", async () => {
+    const job = task({ id: "job", run: async (_, ctx) => ctx.step("slow", { timeout: "30d" }, () => 1) })
+    const { client, runtime } = setup({ tasks: [job] })
+    const run = await client.trigger(job)
+    await runtime.idle()
+    expect(await client.runs.get(run)).toMatchObject({ status: "failed", error: { name: "TaskUsageError" } })
+  })
+
   it("returns the first run for a repeated idempotency key", async () => {
     const add = task({ id: "add", input: z.object({ n: z.number() }), run: async ({ n }) => n })
     const { client } = setup({ tasks: [add] })

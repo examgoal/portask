@@ -1,8 +1,10 @@
+import { execFile } from "node:child_process"
 import { readFile } from "node:fs/promises"
 import path from "node:path"
-import { stripVTControlCharacters } from "node:util"
+import { promisify, stripVTControlCharacters } from "node:util"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { toAppName } from "../src/commands/init.ts"
+import { startDev } from "../src/dev/index.ts"
 import { main } from "../src/main.ts"
 import { loadProject, loadTasks } from "../src/project.ts"
 import { columns, elapsed } from "../src/ui.ts"
@@ -89,6 +91,45 @@ it("says what to do without a dev server", async () => {
     code: 1,
     output: expect.stringContaining("not valid JSON"),
   })
+})
+
+it("prints JSON for scripts, and never talks to another project's dev server", async () => {
+  await run("init", "my-shop")
+  const session = await startDev({ project: await loadProject(project.root), port: 4600, watch: false })
+  try {
+    const finished = await run("trigger", "hello", '{"name":"Ada"}', "--wait", "--json")
+    expect(finished.code).toBe(0)
+    const { id, ...rest } = JSON.parse(finished.output)
+    expect(rest).toMatchObject({ taskId: "hello", status: "completed" })
+    expect(JSON.parse((await run("runs", "--json")).output)).toMatchObject([{ id, status: "completed" }])
+    expect(JSON.parse((await run("runs", id, "--json")).output)).toMatchObject({ id, output: rest.output })
+
+    const other = await makeProject({ "portask.config.ts": config })
+    vi.spyOn(process, "cwd").mockReturnValue(other.root)
+    vi.stubEnv("PORTASK_DEV_URL", session.url)
+    expect(await run("runs")).toMatchObject({
+      code: 1,
+      output: expect.stringContaining('The dev server of "my-shop" is listening'),
+    })
+    await other.remove()
+  } finally {
+    await session.close()
+  }
+})
+
+it("ends when a task file leaves something open", async () => {
+  await run("init", "my-shop")
+  await project.write("src/open.ts", "setInterval(() => {}, 1_000)\nexport {}")
+  await project.write(
+    "src/tasks/open.ts",
+    'import "../open"\nimport { task } from "portask"\nexport const open = task({ id: "open", run: async () => 1 })',
+  )
+  const bin = path.join(import.meta.dirname, "../dist/bin.mjs")
+  const failed: any = await promisify(execFile)(process.execPath, [bin, "trigger", "nope"], {
+    cwd: project.root,
+    timeout: 8_000,
+  }).catch((error) => error)
+  expect(failed).toMatchObject({ code: 1, stderr: expect.stringContaining("This project has: hello, open") })
 })
 
 it("formats values", () => {
