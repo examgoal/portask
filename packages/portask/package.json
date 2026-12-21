@@ -1,6 +1,6 @@
 {
   "name": "portask",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Typed serverless functions and durable background tasks for TypeScript, on your own cloud account.",
   "license": "MIT",
   "homepage": "https://examgoal.github.io/portask/",

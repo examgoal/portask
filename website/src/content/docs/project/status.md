@@ -8,7 +8,16 @@ can't rely on.
 
 ## What has been tested
 
-**On a real AWS account**, in December 2026 and in `ap-south-1`, with version 0.1:
+**On a real AWS account**, in December 2026 and in `ap-south-1`, with the code of version 0.2:
+
+- endpoints: path parameters, repeated query parameters, cookies, and the answers to an invalid body and an unknown path
+- calling a function from an app
+- a message that goes through a topic and a queue, fails once, is tried again and starts a task
+- steps, retries, events, `ctx.map`, schedules, cancelling, idempotency keys and `onFailure`
+- a step that runs out of time
+- a deploy without changes, a deploy with a new environment variable, and `destroy`
+
+**With version 0.1**, on the same account:
 
 - steps, retries, sleeps, events, `ctx.call`, `ctx.start`, `ctx.map`, and a task that calls itself
 - schedules
@@ -26,14 +35,15 @@ can't rely on.
 
 **Not tried on a real account:**
 
-- **all [functions](/portask/functions/overview/)**: endpoints, topics, queues, `fn` and AWS events
-- everything else that is new in version 0.2, such as `onFailure`, `deadLetterArn`, `logRetentionDays` and the deletion of old versions
+- [AWS events](/portask/functions/events/), and `fn` on a schedule
+- FIFO queues, and messages that end up in a dead letter queue
+- `deadLetterArn`, `logRetentionDays` and the deletion of old versions
 - `vpc`, `role`, `policies` and `x86_64`
 - the China and GovCloud partitions
 - runs that last for days, and heavy load
 
 If you try one of these, please [say how it went](https://github.com/examgoal/portask/issues). `pnpm test:aws` in the
-[repository](https://github.com/examgoal/portask) runs a set of tasks on your own account and cleans up after itself.
+[repository](https://github.com/examgoal/portask) runs a set of functions and tasks on your own account and cleans up after itself.
 
 ## What versions promise
 

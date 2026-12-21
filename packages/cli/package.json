@@ -1,6 +1,6 @@
 {
   "name": "@portask/cli",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "The portask command: local dev server, dashboard and deploys.",
   "license": "MIT",
   "homepage": "https://examgoal.github.io/portask/",

@@ -1,6 +1,6 @@
 {
   "name": "@portask/aws",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Runs portask functions and durable tasks on AWS Lambda, API Gateway, SNS, SQS and EventBridge.",
   "license": "MIT",
   "homepage": "https://examgoal.github.io/portask/",
