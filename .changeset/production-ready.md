@@ -7,6 +7,21 @@
 Made ready for production use, with [documentation](https://examgoal.github.io/portask/) and
 [skills for AI agents](https://examgoal.github.io/portask/project/ai-agents/).
 
+**Functions**
+
+portask is no longer only for durable tasks. It also defines, runs locally, tests and deploys ordinary functions:
+
+- `http` for endpoints behind API Gateway, with typed path parameters and validated queries and bodies
+- `topic` and `subscribe` for SNS, and `queue` for SQS with retries per message and a dead letter queue
+- `fn` for functions that your app calls, that run on a schedule, or that AWS events start: `s3`, `eventBridge`, `sns` and `sqs`
+  from `@portask/aws/events`
+- `client.publish`, `client.send` and `client.call`, and `ctx.publish` and `ctx.send` in tasks
+- `t.request`, `t.deliver`, `t.call` and `t.outbox` in `portask/testing`
+- `portask dev` serves endpoints on a second port and shows every call in the dashboard. `portask trigger` also sends messages
+  and calls functions
+
+See [Functions or tasks?](https://examgoal.github.io/portask/functions/overview/)
+
 **New**
 
 - `onFailure` on a task is called when a run has failed, for example to alert someone.

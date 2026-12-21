@@ -2,7 +2,7 @@
 title: Work through a large batch
 description: Process a million rows without reaching the limits of one run.
 sidebar:
-  order: 3
+  order: 4
 ---
 
 One run can have 30,000 operations. For more items, or for heavy work per item, split the work: one task reads the IDs page

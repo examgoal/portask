@@ -1,4 +1,6 @@
+import { ApiGatewayV2Client } from "@aws-sdk/client-apigatewayv2"
 import { CloudWatchLogsClient, CreateLogGroupCommand, PutRetentionPolicyCommand } from "@aws-sdk/client-cloudwatch-logs"
+import { EventBridgeClient } from "@aws-sdk/client-eventbridge"
 import {
   AttachRolePolicyCommand,
   CreateRoleCommand,
@@ -13,19 +15,25 @@ import {
   UpdateAssumeRolePolicyCommand,
 } from "@aws-sdk/client-iam"
 import {
+  AddPermissionCommand,
   CreateAliasCommand,
+  CreateEventSourceMappingCommand,
   CreateFunctionCommand,
+  DeleteEventSourceMappingCommand,
   DeleteFunctionCommand,
   type FunctionConfiguration,
   GetFunctionConfigurationCommand,
   LambdaClient,
   ListDurableExecutionsByFunctionCommand,
+  ListEventSourceMappingsCommand,
   ListFunctionsCommand,
   ListTagsCommand,
   ListVersionsByFunctionCommand,
   PublishVersionCommand,
+  RemovePermissionCommand,
   StopDurableExecutionCommand,
   UpdateAliasCommand,
+  UpdateEventSourceMappingCommand,
   UpdateFunctionCodeCommand,
   UpdateFunctionConfigurationCommand,
 } from "@aws-sdk/client-lambda"
@@ -39,27 +47,33 @@ import {
   SchedulerClient,
   UpdateScheduleCommand,
 } from "@aws-sdk/client-scheduler"
+import { SNSClient } from "@aws-sdk/client-sns"
+import { SQSClient } from "@aws-sdk/client-sqs"
 import { GetCallerIdentityCommand, STSClient } from "@aws-sdk/client-sts"
 import { PortaskError } from "portask"
-import { ALIAS, resourcePrefix, type Target } from "../naming.ts"
+import { ALIAS, hash, type Location, resourcePrefix, type Target } from "../naming.ts"
 import {
   aliasArn,
   type DesiredFunction,
   type DesiredSchedule,
   functionArn,
-  type Location,
   RUNTIME,
+  resourceGroup,
   roleName,
-  scheduleGroup,
   tagsFor,
   trustPolicy,
 } from "./desired.ts"
+import { allPages, mapLimit, orMissing, sameJson } from "./steps.ts"
 
 export interface Clients {
   lambda: Pick<LambdaClient, "send">
   logs: Pick<CloudWatchLogsClient, "send">
   iam: Pick<IAMClient, "send">
   scheduler: Pick<SchedulerClient, "send">
+  api: Pick<ApiGatewayV2Client, "send">
+  sns: Pick<SNSClient, "send">
+  sqs: Pick<SQSClient, "send">
+  events: Pick<EventBridgeClient, "send">
   sts: Pick<STSClient, "send">
   region: string
 }
@@ -74,6 +88,10 @@ export async function createClients(region?: string): Promise<Clients> {
     logs: new CloudWatchLogsClient(config),
     iam: new IAMClient(config),
     scheduler: new SchedulerClient(config),
+    api: new ApiGatewayV2Client(config),
+    sns: new SNSClient(config),
+    sqs: new SQSClient(config),
+    events: new EventBridgeClient(config),
     // The first call. Without a connection it should fail soon.
     sts: new STSClient(base),
     region: await lambda.config.region(),
@@ -102,6 +120,15 @@ export interface ExistingSchedule {
   deadLetterArn: string | undefined
 }
 
+/** What makes Lambda read from a queue. */
+export interface ExistingMapping {
+  id: string
+  functionArn: string
+  queueArn: string
+  batchSize: number
+  concurrency: number | undefined
+}
+
 export interface ExistingRole {
   arn: string
   /** Whether its trust and permissions are those given. */
@@ -120,16 +147,16 @@ const UNFINISHED = ["RUNNING", "PAUSING", "PAUSED"] as const
 
 /** Everything the deployer asks of AWS. Holds no decisions, only calls. */
 export class Cloud {
-  readonly #clients: Clients
-  readonly #target: Target
+  readonly clients: Clients
+  readonly target: Target
   readonly location: Location
-  readonly #pause: (ms: number) => Promise<void>
+  readonly pause: (ms: number) => Promise<void>
 
   private constructor(clients: Clients, target: Target, location: Location, pause: (ms: number) => Promise<void>) {
-    this.#clients = clients
-    this.#target = target
+    this.clients = clients
+    this.target = target
     this.location = location
-    this.#pause = pause
+    this.pause = pause
   }
 
   static async connect(
@@ -143,15 +170,12 @@ export class Cloud {
   }
 
   async listFunctions(): Promise<ExistingFunction[]> {
-    const { lambda } = this.#clients
-    const found: FunctionConfiguration[] = []
-    let marker: string | undefined
-    do {
-      const page = await lambda.send(new ListFunctionsCommand({ ...(marker && { Marker: marker }) }))
-      found.push(...(page.Functions ?? []))
-      marker = page.NextMarker
-    } while (marker)
-    const ours = found.filter(({ FunctionName }) => FunctionName?.startsWith(resourcePrefix(this.#target)))
+    const { lambda } = this.clients
+    const found = await allPages<FunctionConfiguration>(async (Marker) => {
+      const page = await lambda.send(new ListFunctionsCommand({ ...(Marker && { Marker }) }))
+      return { items: page.Functions, next: page.NextMarker }
+    })
+    const ours = found.filter(({ FunctionName }) => FunctionName?.startsWith(resourcePrefix(this.target)))
     const existing = await mapLimit(ours, async (item) => {
       const name = item.FunctionName!
       const [tagged, current, live] = await Promise.all([
@@ -178,7 +202,7 @@ export class Cloud {
   }
 
   async createFunction(desired: DesiredFunction, zip: Uint8Array, roleArn: string): Promise<void> {
-    const { lambda } = this.#clients
+    const { lambda } = this.clients
     await this.#keepLogs(desired)
     const { CodeSha256: code } = await this.#untilRoleWorks(() =>
       lambda.send(
@@ -186,7 +210,7 @@ export class Cloud {
           ...configuration(desired, roleArn),
           Architectures: [desired.architecture],
           Code: { ZipFile: zip },
-          Tags: tagsFor(this.#target),
+          Tags: tagsFor(this.target),
         }),
       ),
     )
@@ -195,18 +219,18 @@ export class Cloud {
 
   /** Replaces a function that Lambda could not create. Nothing has ever run on it. */
   async recreateFunction(desired: DesiredFunction, zip: Uint8Array, roleArn: string): Promise<void> {
-    const { lambda } = this.#clients
+    const { lambda } = this.clients
     await orMissing(lambda.send(new DeleteFunctionCommand({ FunctionName: desired.name })))
     for (let waited = 0; waited < MAX_WAIT_MS; waited += RETRY_DELAY_MS) {
       const left = await orMissing(lambda.send(new GetFunctionConfigurationCommand({ FunctionName: desired.name })))
       if (!left) return this.createFunction(desired, zip, roleArn)
-      await this.#pause(RETRY_DELAY_MS)
+      await this.pause(RETRY_DELAY_MS)
     }
     throw new PortaskError("AWS is still deleting what an earlier deploy left behind. Try again in a few minutes.")
   }
 
   async updateFunction(desired: DesiredFunction, zip: Uint8Array, roleArn: string, hasAlias: boolean): Promise<void> {
-    const { lambda } = this.#clients
+    const { lambda } = this.clients
     await this.#keepLogs(desired)
     // Whether an earlier update failed doesn't matter, because this one replaces it.
     await this.#settled(desired.name, { allowFailed: true })
@@ -222,12 +246,12 @@ export class Cloud {
       lambda.send(new UpdateFunctionConfigurationCommand(configuration(desired, roleArn))),
     )
     await this.#publish(desired, code, hasAlias)
-    await this.#deleteOldVersions(desired.name)
+    await this.#deleteOldVersions(desired)
   }
 
   /** Freezes the uploaded code as a version, then moves the alias, which is the moment it goes live. */
   async #publish(desired: DesiredFunction, code: string | undefined, hasAlias: boolean): Promise<void> {
-    const { lambda } = this.#clients
+    const { lambda } = this.clients
     const { name } = desired
     await this.#settled(name)
     const published = await lambda.send(new PublishVersionCommand({ FunctionName: name }))
@@ -244,7 +268,7 @@ export class Cloud {
   /** Creates the log group before Lambda does, because Lambda's would keep everything forever. */
   async #keepLogs({ name, logRetentionDays }: DesiredFunction): Promise<void> {
     if (logRetentionDays === false) return
-    const { logs } = this.#clients
+    const { logs } = this.clients
     const logGroupName = `/aws/lambda/${name}`
     await logs.send(new CreateLogGroupCommand({ logGroupName })).catch((error) => {
       if (error.name !== "ResourceAlreadyExistsException") throw error
@@ -256,31 +280,32 @@ export class Cloud {
    * Each deploy leaves a copy of the code behind, and all functions of an account share one quota for
    * that. A version can go once its runs have ended and are past their retention.
    */
-  async #deleteOldVersions(name: string): Promise<void> {
-    const { lambda } = this.#clients
+  async #deleteOldVersions({ name, durable }: DesiredFunction): Promise<void> {
+    const { lambda } = this.clients
     try {
-      const versions: { number: number; published: number }[] = []
-      let marker: string | undefined
-      do {
+      const found = await allPages<FunctionConfiguration>(async (Marker) => {
         const page = await lambda.send(
-          new ListVersionsByFunctionCommand({ FunctionName: name, ...(marker && { Marker: marker }) }),
+          new ListVersionsByFunctionCommand({ FunctionName: name, ...(Marker && { Marker }) }),
         )
-        for (const { Version, LastModified } of page.Versions ?? []) {
-          if (Version !== "$LATEST") versions.push({ number: Number(Version), published: Date.parse(LastModified!) })
-        }
-        marker = page.NextMarker
-      } while (marker)
-      versions.sort((a, b) => a.number - b.number)
+        return { items: page.Versions, next: page.NextMarker }
+      })
+      const versions = found
+        .filter(({ Version }) => Version !== "$LATEST")
+        .map(({ Version, LastModified }) => ({ number: Number(Version), published: Date.parse(LastModified!) }))
+        .sort((a, b) => a.number - b.number)
       const replaced = versions.filter((_, index) => {
         const next = versions[index + 1]
         return next && Date.now() - next.published > OLD_VERSION_MS
       })
       await mapLimit(replaced, async ({ number }) => {
         const version = { FunctionName: name, Qualifier: String(number) }
-        const { DurableExecutions: runs } = await lambda.send(
-          new ListDurableExecutionsByFunctionCommand({ ...version, MaxItems: 1 }),
-        )
-        if (runs?.length === 0) await lambda.send(new DeleteFunctionCommand(version))
+        if (durable) {
+          const { DurableExecutions: runs } = await lambda.send(
+            new ListDurableExecutionsByFunctionCommand({ ...version, MaxItems: 1 }),
+          )
+          if (runs?.length !== 0) return
+        }
+        await lambda.send(new DeleteFunctionCommand(version))
       })
     } catch {
       // The deploy itself is done. The next one tries again.
@@ -293,14 +318,14 @@ export class Cloud {
     { qualifier, allowFailed = false }: { qualifier?: string; allowFailed?: boolean } = {},
   ): Promise<void> {
     for (let waited = 0; waited < MAX_WAIT_MS; waited += RETRY_DELAY_MS) {
-      const state = await this.#clients.lambda.send(
+      const state = await this.clients.lambda.send(
         new GetFunctionConfigurationCommand({ FunctionName: name, ...(qualifier && { Qualifier: qualifier }) }),
       )
       if (!allowFailed && (state.State === "Failed" || state.LastUpdateStatus === "Failed")) {
         throw new PortaskError(`Lambda could not set it up: ${state.LastUpdateStatusReason ?? state.StateReason}`)
       }
       if (state.State !== "Pending" && state.LastUpdateStatus !== "InProgress") return
-      await this.#pause(RETRY_DELAY_MS)
+      await this.pause(RETRY_DELAY_MS)
     }
     throw new PortaskError("Lambda did not finish setting it up in two minutes")
   }
@@ -314,56 +339,134 @@ export class Cloud {
       try {
         return await run()
       } catch (error) {
-        const notYet = /assume|CreateNetworkInterface|CreateGrant/i.test((error as Error).message) && waited < 30_000
+        const isDenied = /assume|CreateNetworkInterface|CreateGrant|permissions? to call/i
+        const notYet = isDenied.test((error as Error).message) && waited < 30_000
         if (!notYet) throw error
-        await this.#pause(RETRY_DELAY_MS)
+        await this.pause(RETRY_DELAY_MS)
       }
     }
   }
 
   /** Stops unfinished runs too, because Lambda would keep the function until they end by themselves. */
-  async deleteFunction(name: string): Promise<void> {
+  async deleteFunction({ name, durable }: Pick<ExistingFunction, "name" | "durable">): Promise<void> {
+    if (!durable) {
+      await orMissing(this.clients.lambda.send(new DeleteFunctionCommand({ FunctionName: name })))
+      return
+    }
     await this.stopRuns(name)
-    await orMissing(this.#clients.lambda.send(new DeleteFunctionCommand({ FunctionName: name })))
+    await orMissing(this.clients.lambda.send(new DeleteFunctionCommand({ FunctionName: name })))
     // Catches a run that was started just before the delete.
-    await this.#pause(LOOKUP_DELAY_MS)
+    await this.pause(LOOKUP_DELAY_MS)
     await this.stopRuns(name)
   }
 
   async stopRuns(name: string): Promise<void> {
     const reason = { ErrorType: "PortaskError", ErrorMessage: "The task was deleted" }
     await mapLimit(await this.unfinishedRuns(name), (DurableExecutionArn) =>
-      orMissing(this.#clients.lambda.send(new StopDurableExecutionCommand({ DurableExecutionArn, Error: reason }))),
+      orMissing(this.clients.lambda.send(new StopDurableExecutionCommand({ DurableExecutionArn, Error: reason }))),
     )
   }
 
   async unfinishedRuns(name: string): Promise<string[]> {
-    const { lambda } = this.#clients
-    const arns: string[] = []
-    let marker: string | undefined
-    do {
-      const page = await orMissing(
-        lambda.send(
-          new ListDurableExecutionsByFunctionCommand({
-            FunctionName: name,
-            Statuses: [...UNFINISHED],
-            ...(marker && { Marker: marker }),
-          }),
-        ),
+    const { lambda } = this.clients
+    return allPages(async (Marker) => {
+      const query = { FunctionName: name, Statuses: [...UNFINISHED], ...(Marker && { Marker }) }
+      const page = await orMissing(lambda.send(new ListDurableExecutionsByFunctionCommand(query)))
+      return {
+        items: page?.DurableExecutions?.map(({ DurableExecutionArn }) => DurableExecutionArn!),
+        next: page?.NextMarker,
+      }
+    })
+  }
+
+  /** Lets an AWS service call a function, for one of that service's resources only. */
+  async permit(name: string, service: string, sourceArn: string): Promise<void> {
+    try {
+      await this.clients.lambda.send(
+        new AddPermissionCommand({
+          FunctionName: name,
+          Qualifier: ALIAS,
+          StatementId: statementId(service, sourceArn),
+          Action: "lambda:InvokeFunction",
+          Principal: service,
+          SourceArn: sourceArn,
+        }),
       )
-      arns.push(...(page?.DurableExecutions ?? []).map(({ DurableExecutionArn }) => DurableExecutionArn!))
-      marker = page?.NextMarker
-    } while (marker)
-    return arns
+    } catch (error) {
+      // It already has this very permission.
+      if ((error as Error).name !== "ResourceConflictException") throw error
+    }
+  }
+
+  async revoke(name: string, service: string, sourceArn: string): Promise<void> {
+    const StatementId = statementId(service, sourceArn)
+    await orMissing(
+      this.clients.lambda.send(new RemovePermissionCommand({ FunctionName: name, Qualifier: ALIAS, StatementId })),
+    )
+  }
+
+  async listMappings(): Promise<ExistingMapping[]> {
+    const found = await allPages(async (Marker) => {
+      const page = await this.clients.lambda.send(new ListEventSourceMappingsCommand({ ...(Marker && { Marker }) }))
+      return { items: page.EventSourceMappings, next: page.NextMarker }
+    })
+    const ours = this.functionArn(resourcePrefix(this.target))
+    return found
+      .filter(({ FunctionArn, State }) => FunctionArn?.startsWith(ours) && State !== "Deleting")
+      .map(({ UUID, FunctionArn, EventSourceArn, BatchSize, ScalingConfig }) => ({
+        id: UUID!,
+        functionArn: FunctionArn!,
+        queueArn: EventSourceArn ?? "",
+        batchSize: BatchSize ?? 0,
+        concurrency: ScalingConfig?.MaximumConcurrency,
+      }))
+  }
+
+  async putMapping(
+    desired: { desired: DesiredFunction; queueArn: string; batchSize: number; concurrency?: number },
+    id: string | undefined,
+  ): Promise<void> {
+    const { lambda } = this.clients
+    const settings = {
+      FunctionName: this.aliasArn(desired.desired.name),
+      BatchSize: desired.batchSize,
+      FunctionResponseTypes: ["ReportBatchItemFailures" as const],
+      // Empty removes the limit.
+      ScalingConfig: { ...(desired.concurrency !== undefined && { MaximumConcurrency: desired.concurrency }) },
+    }
+    if (id) {
+      await this.#unlessBusy(() => lambda.send(new UpdateEventSourceMappingCommand({ UUID: id, ...settings })))
+      return
+    }
+    const Tags = tagsFor(this.target)
+    await this.#untilRoleWorks(() =>
+      lambda.send(new CreateEventSourceMappingCommand({ ...settings, EventSourceArn: desired.queueArn, Tags })),
+    )
+  }
+
+  async deleteMapping(id: string): Promise<void> {
+    await this.#unlessBusy(() => orMissing(this.clients.lambda.send(new DeleteEventSourceMappingCommand({ UUID: id }))))
+  }
+
+  /** Lambda takes a while to carry out a change to a mapping, and refuses others until then. */
+  async #unlessBusy<T>(run: () => Promise<T>): Promise<T> {
+    for (let waited = 0; ; waited += RETRY_DELAY_MS) {
+      try {
+        return await run()
+      } catch (error) {
+        if ((error as Error).name !== "ResourceInUseException" || waited >= MAX_WAIT_MS) throw error
+        await this.pause(RETRY_DELAY_MS)
+      }
+    }
   }
 
   async getRole(): Promise<ExistingRole | undefined> {
-    const { iam } = this.#clients
+    const { iam } = this.clients
     const RoleName = this.roleName
     const role = await orMissing(iam.send(new GetRoleCommand({ RoleName })))
     if (!role) return undefined
     const tags = Object.fromEntries((role.Role?.Tags ?? []).map(({ Key, Value }) => [Key, Value]))
-    if (Object.entries(tagsFor(this.#target)).some(([key, value]) => tags[key] !== value)) {
+    if (Object.entries(tagsFor(this.target)).some(([key, value]) => tags[key] !== value)) {
       throw new PortaskError(
         `An IAM role named ${RoleName} exists but was not made by portask. Rename the app or stage.`,
       )
@@ -375,13 +478,14 @@ export class Cloud {
     return {
       arn: role.Role!.Arn!,
       matches: (wanted) =>
-        sameJson(policy?.PolicyDocument, wanted) && sameJson(role.Role!.AssumeRolePolicyDocument, trustPolicy),
+        sameJson(decoded(policy?.PolicyDocument), wanted) &&
+        sameJson(decoded(role.Role!.AssumeRolePolicyDocument), trustPolicy),
       attached: (attached.AttachedPolicies ?? []).map(({ PolicyArn }) => PolicyArn!).sort(),
     }
   }
 
   async putRole(existing: ExistingRole | undefined, policy: string, policies: string[]): Promise<string> {
-    const { iam } = this.#clients
+    const { iam } = this.clients
     const RoleName = this.roleName
     let arn = existing?.arn
     if (!arn) {
@@ -389,8 +493,8 @@ export class Cloud {
         new CreateRoleCommand({
           RoleName,
           AssumeRolePolicyDocument: trustPolicy,
-          Description: `Runs the portask tasks of ${this.#target.app}/${this.#target.stage}`,
-          Tags: Object.entries(tagsFor(this.#target)).map(([Key, Value]) => ({ Key, Value })),
+          Description: `Runs the portask tasks and functions of ${this.target.app}/${this.target.stage}`,
+          Tags: Object.entries(tagsFor(this.target)).map(([Key, Value]) => ({ Key, Value })),
         }),
       )
       arn = role!.Arn!
@@ -415,7 +519,7 @@ export class Cloud {
   }
 
   async deleteRole({ attached }: ExistingRole): Promise<void> {
-    const { iam } = this.#clients
+    const { iam } = this.clients
     const RoleName = this.roleName
     for (const PolicyArn of attached) await iam.send(new DetachRolePolicyCommand({ RoleName, PolicyArn }))
     await orMissing(iam.send(new DeleteRolePolicyCommand({ RoleName, PolicyName: POLICY_NAME })))
@@ -424,18 +528,15 @@ export class Cloud {
 
   /** `undefined` when the schedule group does not exist yet. */
   async listSchedules(): Promise<ExistingSchedule[] | undefined> {
-    const { scheduler } = this.#clients
-    const GroupName = scheduleGroup(this.#target)
-    const names: string[] = []
-    let token: string | undefined
-    do {
-      const page = await orMissing(
-        scheduler.send(new ListSchedulesCommand({ GroupName, ...(token && { NextToken: token }) })),
-      )
-      if (!page) return undefined
-      names.push(...(page.Schedules ?? []).map(({ Name }) => Name!))
-      token = page.NextToken
-    } while (token)
+    const { scheduler } = this.clients
+    const GroupName = resourceGroup(this.target)
+    const names = await orMissing(
+      allPages(async (NextToken) => {
+        const page = await scheduler.send(new ListSchedulesCommand({ GroupName, ...(NextToken && { NextToken }) }))
+        return { items: page.Schedules?.map(({ Name }) => Name!), next: page.NextToken }
+      }),
+    )
+    if (!names) return undefined
     const found = await mapLimit(names, async (Name) => {
       const schedule = await scheduler.send(new GetScheduleCommand({ GroupName, Name }))
       return {
@@ -448,15 +549,15 @@ export class Cloud {
       }
     })
     // Leave alone anything else that lives in a group with this name.
-    const ours = functionArn(this.location, resourcePrefix(this.#target))
+    const ours = this.functionArn(resourcePrefix(this.target))
     return found.filter(({ targetArn }) => targetArn.startsWith(ours))
   }
 
   async createScheduleGroup(): Promise<void> {
-    await this.#clients.scheduler.send(
+    await this.clients.scheduler.send(
       new CreateScheduleGroupCommand({
-        Name: scheduleGroup(this.#target),
-        Tags: Object.entries(tagsFor(this.#target)).map(([Key, Value]) => ({ Key, Value })),
+        Name: resourceGroup(this.target),
+        Tags: Object.entries(tagsFor(this.target)).map(([Key, Value]) => ({ Key, Value })),
       }),
     )
   }
@@ -467,7 +568,7 @@ export class Cloud {
     exists: boolean,
   ): Promise<void> {
     const schedule = {
-      GroupName: scheduleGroup(this.#target),
+      GroupName: resourceGroup(this.target),
       Name: desired.name,
       ScheduleExpression: desired.expression,
       ScheduleExpressionTimezone: desired.timezone,
@@ -476,12 +577,12 @@ export class Cloud {
         Arn: target.targetArn,
         RoleArn: target.roleArn,
         ...(target.deadLetterArn && { DeadLetterConfig: { Arn: target.deadLetterArn } }),
-        // Scheduler fills in the time. The task works out its input from it.
+        // Scheduler fills in the time. The input is worked out from it.
         Input: JSON.stringify({ portask: 1, scheduledAt: "<aws.scheduler.scheduled-time>" }),
       },
     }
     await this.#untilRoleWorks(() =>
-      this.#clients.scheduler.send(
+      this.clients.scheduler.send(
         exists ? new UpdateScheduleCommand(schedule) : (new CreateScheduleCommand(schedule) as never),
       ),
     )
@@ -489,27 +590,46 @@ export class Cloud {
 
   async deleteSchedule(name: string): Promise<void> {
     await orMissing(
-      this.#clients.scheduler.send(new DeleteScheduleCommand({ GroupName: scheduleGroup(this.#target), Name: name })),
+      this.clients.scheduler.send(new DeleteScheduleCommand({ GroupName: resourceGroup(this.target), Name: name })),
     )
   }
 
   /** Deletes the group unless it still holds schedules, because deleting it would delete those too. */
   async deleteScheduleGroup(): Promise<void> {
-    const { scheduler } = this.#clients
-    const GroupName = scheduleGroup(this.#target)
+    const { scheduler } = this.clients
+    const GroupName = resourceGroup(this.target)
     const left = await orMissing(scheduler.send(new ListSchedulesCommand({ GroupName })))
     if (left?.Schedules?.length === 0)
       await orMissing(scheduler.send(new DeleteScheduleGroupCommand({ Name: GroupName })))
   }
 
   get roleName(): string {
-    return roleName(this.#target, this.location)
+    return roleName(this.target, this.location)
   }
 
   aliasArn(name: string): string {
     return aliasArn(this.location, name)
   }
+
+  functionArn(name: string): string {
+    return functionArn(this.location, name)
+  }
+
+  /** An ARN of a service that writes them without a resource type. */
+  arn(service: string, resource: string): string {
+    const { partition, region, account } = this.location
+    return `arn:${partition}:${service}:${region}:${account}:${resource}`
+  }
+
+  /** How API Gateway wants to be told about a function. */
+  integrationUri(name: string): string {
+    const { partition, region } = this.location
+    return `arn:${partition}:apigateway:${region}:lambda:path/2015-03-31/functions/${this.aliasArn(name)}/invocations`
+  }
 }
+
+const statementId = (service: string, sourceArn: string): string =>
+  `portask-${hash(`${service} ${sourceArn}`).slice(0, 32)}`
 
 function configuration(desired: DesiredFunction, roleArn: string) {
   return {
@@ -523,66 +643,21 @@ function configuration(desired: DesiredFunction, roleArn: string) {
     Environment: { Variables: desired.environment },
     // An empty ARN removes it.
     DeadLetterConfig: { TargetArn: desired.deadLetterArn ?? "" },
-    DurableConfig: { ExecutionTimeout: desired.executionTimeout, RetentionPeriodInDays: desired.retentionDays },
+    ...(desired.durable && {
+      DurableConfig: {
+        ExecutionTimeout: desired.durable.executionTimeout,
+        RetentionPeriodInDays: desired.durable.retentionDays,
+      },
+    }),
     // Empty lists take a function back out of a VPC.
     VpcConfig: { SubnetIds: desired.vpc?.subnetIds ?? [], SecurityGroupIds: desired.vpc?.securityGroupIds ?? [] },
   } as const
 }
 
-const description = ({ taskId, fingerprint }: DesiredFunction): string => `portask task ${taskId} [${fingerprint}]`
+const description = ({ kind, id, fingerprint }: DesiredFunction): string => `portask ${kind} ${id} [${fingerprint}]`
 
 const readFingerprint = (description: string | undefined): string | undefined =>
   /\[([0-9a-f]{32})\]$/.exec(description ?? "")?.[1]
 
-/** Compares policies. IAM returns them URL-encoded, with their lists in another order from one read to the next. */
-function sameJson(actual: string | undefined, expected: string): boolean {
-  if (!actual) return false
-  const unordered = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map((item) => JSON.stringify(unordered(item))).sort()
-    if (typeof value !== "object" || value === null) return value
-    return Object.entries(value)
-      .map(([key, item]) => JSON.stringify([key, unordered(item)]))
-      .sort()
-  }
-  try {
-    const [a, b] = [decodeURIComponent(actual), expected].map((text) => JSON.stringify(unordered(JSON.parse(text))))
-    return a === b
-  } catch {
-    return false
-  }
-}
-
-async function orMissing<T>(request: Promise<T>): Promise<T | undefined> {
-  try {
-    return await request
-  } catch (error) {
-    if (["ResourceNotFoundException", "NoSuchEntityException", "NoSuchEntity"].includes((error as Error).name)) {
-      return undefined
-    }
-    throw error
-  }
-}
-
-/**
- * Lambda and IAM throttle bursts of management calls, so only a few run at once. After a failure
- * nothing new starts, and it is thrown once the calls in progress are done.
- */
-export async function mapLimit<T, R>(items: readonly T[], run: (item: T) => Promise<R>, limit = 4): Promise<R[]> {
-  const results = new Array<R>(items.length)
-  let next = 0
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next++
-      try {
-        results[index] = await run(items[index]!)
-      } catch (error) {
-        next = items.length
-        throw error
-      }
-    }
-  }
-  const workers = await Promise.allSettled(Array.from({ length: Math.min(limit, items.length) }, worker))
-  const failed = workers.find((outcome) => outcome.status === "rejected")
-  if (failed) throw failed.reason
-  return results
-}
+/** IAM returns policies URL-encoded. */
+const decoded = (policy: string | undefined): string | undefined => policy && decodeURIComponent(policy)

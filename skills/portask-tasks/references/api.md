@@ -43,6 +43,7 @@ with input needs `schedule.input`: a value, or a function that gets `{ scheduled
 - `ctx.call(task, input)` waits for the output. `ctx.start(task, input)` returns `{ id, taskId }` at once.
 - `ctx.all(name, branches, { concurrency? })` and `ctx.map(name, items, fn, { concurrency? })`. If a branch fails, the others
   stop and its error is thrown. Catch inside the branch to let the others finish.
+- `ctx.publish(topic, message)` and `ctx.send(queue, message, { delay? })`. Retried like a step, so don't put them in one.
 - `ctx.now()`, `ctx.uuid()`, `ctx.log`, `ctx.run`
 
 Names must not start with `$` and can repeat, for example in a loop.

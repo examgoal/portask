@@ -19,13 +19,17 @@ For an app `shop` and a stage `prod`:
 
 | Resource                                           | Name                                    |
 | -------------------------------------------------- | --------------------------------------- |
-| One Lambda function per task, with an alias `live` | `shop_prod_<task>`                      |
+| One Lambda function per task and function, with an alias `live` | `shop_prod_<id>`            |
 | One IAM role                                       | `shop_prod_<region>`                    |
-| A schedule for each scheduled task                 | group `shop_prod`, named after the task |
-| A log group per task                               | `/aws/lambda/shop_prod_<task>`          |
+| A schedule for each one that has it                | group `shop_prod`, named after the ID   |
+| A log group for each                               | `/aws/lambda/shop_prod_<id>`            |
+| One HTTP API, if you have [endpoints](/portask/functions/http/) | `shop_prod`                |
+| An SNS topic per [topic](/portask/functions/topics/) | `shop_prod_<id>`                      |
+| Two SQS queues per [queue](/portask/functions/queues/) | `shop_prod_<id>` and `shop_prod_<id>-dead` |
+| An EventBridge rule per [S3 or EventBridge trigger](/portask/functions/events/#react-to-aws-events) | `shop_prod_<id>` |
 
 There is no state file. A deploy compares your project with what exists in the account and changes only what differs. It
-refuses to touch a function or role that has the right name but was not made by portask.
+refuses to touch something that has the right name but was not made by portask.
 
 ## Updates
 
@@ -50,16 +54,18 @@ npx portask deploy --stage prod
 
 Runs that started on the bad version stay on it. Cancel them with `portask runs <run-id> --stage prod --cancel`.
 
-## Remove a task
+## Remove a task or function
 
-Delete its code and deploy. Its schedule stops at once, but the function stays, so that active runs can finish. The deploy
-lists it as "no longer in the project". When its runs are done, delete it:
+Delete its code and deploy. Its schedule, route or subscription goes at once. The Lambda function stays, so that active runs can
+finish and a queue's last messages are worked off. The deploy lists it as "no longer in the project". When nothing is left to do,
+delete it:
 
 ```sh
 npx portask deploy --stage prod --prune
 ```
 
-`--prune` stops runs that are still active.
+`--prune` stops runs that are still active, and deletes queues with the messages in them. When a stage's last endpoint goes, its
+API goes too, and a new one will have another address.
 
 ## Remove a stage
 
@@ -67,12 +73,12 @@ npx portask deploy --stage prod --prune
 npx portask destroy --stage pr-42
 ```
 
-This stops active runs and deletes everything except the log groups. AWS can take a few minutes to finish deleting the
+This stops active runs and deletes everything except the log groups, including queues and the address of your endpoints. AWS can take a few minutes to finish deleting the
 functions, and you can't deploy the same tasks to that stage until it has.
 
 ## Settings
 
-Set defaults in `portask.config.ts`. A task can override each of them:
+Set defaults in `portask.config.ts`. A task or function can override each of them:
 
 ```ts title="portask.config.ts"
 import type {} from "@portask/aws" // types the "aws" settings
@@ -89,7 +95,7 @@ export default defineConfig({
 
 ## What gets bundled
 
-Each function gets one JavaScript file with your task and the packages it uses. Two kinds of package don't work:
+Each Lambda function gets one JavaScript file with your code and the packages it uses. Two kinds of package don't work:
 
 - packages with native code, meaning `.node` files, such as `sharp`
 - packages that read other files from their own folder at run time

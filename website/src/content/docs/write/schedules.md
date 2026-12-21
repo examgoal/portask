@@ -43,8 +43,10 @@ export const digest = task({
 
 ## On AWS
 
+A plain [function](/portask/functions/events/#run-it-on-a-schedule) can have a schedule too.
+
 A deploy creates an [EventBridge Scheduler](https://docs.aws.amazon.com/scheduler/latest/UserGuide/what-is-scheduler.html)
-schedule for each scheduled task, and removes it when the task no longer has one.
+schedule for each of them, and removes it when it is gone from your code.
 
 - A schedule fires **at least once**. If a second run would do harm, check in a step whether the work for `scheduledAt` is
   done already.

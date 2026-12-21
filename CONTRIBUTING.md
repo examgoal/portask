@@ -18,11 +18,12 @@ You need Node 22.13 or newer. Rebuild after changing `packages/portask`, or the 
 | Folder                             |                                                                                    |
 | ---------------------------------- | ---------------------------------------------------------------------------------- |
 | `packages/portask/src`             | Tasks, `ctx`, the client and everything a user's code touches                      |
+| `packages/portask/src/functions`   | `http`, `topic`, `subscribe`, `queue`, `fn`, and what happens when one is called   |
 | `packages/portask/src/adapter`     | The engine contract, and `runTask`, which turns `ctx` calls into engine operations |
 | `packages/portask/src/local`       | The local engine behind `portask dev` and `portask/testing`                        |
 | `packages/portask/src/conformance` | Scenarios that every engine must pass                                              |
-| `packages/aws/src/runtime`         | The Lambda engine                                                                  |
-| `packages/aws/src/deploy`          | Bundling, and comparing a project with what is deployed                            |
+| `packages/aws/src/runtime`         | The Lambda engine for tasks, and the handler for functions                         |
+| `packages/aws/src/deploy`          | Bundling, and comparing a project with what is deployed. One file per AWS service  |
 | `packages/cli`                     | Commands, the dev server and the dashboard                                         |
 | `website`                          | The documentation. `pnpm --filter website dev` shows it while you write            |
 | `skills`                           | Instructions for AI agents, which the `portask` package contains too               |
@@ -40,7 +41,7 @@ You need Node 22.13 or newer. Rebuild after changing `packages/portask`, or the 
 
 ## Trying it on AWS
 
-`pnpm test:aws` deploys a throwaway stage to the account that you are signed in to, runs real tasks and deletes everything
+`pnpm test:aws` deploys a throwaway stage to the account that you are signed in to, runs real tasks and functions, and deletes everything
 again. It takes a few minutes and costs less than a cent. Run it before a release that changes `packages/aws`.
 
 Findings from real accounts are especially useful. What has [not been tried yet](https://examgoal.github.io/portask/project/status/)

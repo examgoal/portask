@@ -19,10 +19,13 @@ read back, such as `run.error` or an error you catch after a replay.
 
 ## Throw them yourself
 
-| Error               | Effect, inside a step                                                                    |
+| Error               | Effect, in a step or a function                                                                    |
 | ------------------- | ---------------------------------------------------------------------------------------- |
-| `NonRetryableError` | Fails the step at once                                                                   |
+| `NonRetryableError` | Fails the step at once. In a function: this message or event isn't tried again                                                                   |
 | `RetryAfterError`   | Chooses when the next attempt runs: `new RetryAfterError("Busy", { retryAfter: "30s" })` |
+
+`RetryAfterError` works in steps and queues. `HttpError(status, message)` answers a request with that status, in
+[`http` functions](/portask/functions/http/#the-response).
 
 If `retryAfter` isn't a valid duration, the usual delay applies.
 

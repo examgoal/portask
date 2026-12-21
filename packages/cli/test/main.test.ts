@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { toAppName } from "../src/commands/init.ts"
 import { startDev } from "../src/dev/index.ts"
 import { main } from "../src/main.ts"
-import { loadProject, loadTasks } from "../src/project.ts"
+import { loadDefinitions, loadProject } from "../src/project.ts"
 import { columns, elapsed } from "../src/ui.ts"
 import { config, makeProject } from "./helpers.ts"
 
@@ -51,7 +51,8 @@ it("creates a project that loads, and never overwrites files", async () => {
   expect(first.output).toContain("npm install @portask/aws\n")
   const loaded = await loadProject(project.root)
   expect(loaded.config.app).toBe("my-shop")
-  expect((await loadTasks(loaded)).tasks.map(({ task }) => task.id)).toEqual(["hello"])
+  expect((await loadDefinitions(loaded)).tasks.map(({ task }) => task.id)).toEqual(["hello"])
+  expect((await loadDefinitions(loaded)).functions.map(({ fn }) => fn.id)).toEqual(["greet"])
 
   await project.write("pnpm-lock.yaml", "")
   expect((await run("init")).output).toContain("pnpm add @portask/aws\n")
@@ -85,7 +86,7 @@ it("says what to do without a dev server", async () => {
   }
   expect(await run("trigger", "helo")).toMatchObject({
     code: 1,
-    output: expect.stringContaining("This project has: hello"),
+    output: expect.stringContaining("It has: hello, greet"),
   })
   expect(await run("trigger", "hello", "{name}")).toMatchObject({
     code: 1,
@@ -117,6 +118,34 @@ it("prints JSON for scripts, and never talks to another project's dev server", a
   }
 })
 
+it("triggers functions, queues and topics", async () => {
+  await run("init", "my-shop")
+  await project.write(
+    "src/functions/more.ts",
+    `import { fn, queue, subscribe, topic, unchecked } from "portask"
+export const paid = topic({ id: "paid", schema: unchecked<{ n: number }>() })
+export const onPaid = subscribe({ id: "on-paid", topic: paid, run: () => {} })
+export const jobs = queue({ id: "jobs", schema: unchecked<{ n: number }>(), run: () => {} })
+export const add = fn({ id: "add", input: unchecked<{ n: number }>(), run: ({ n }) => ({ sum: n + 1, at: new Date(0) }) })
+`,
+  )
+  const session = await startDev({ project: await loadProject(project.root), port: 4620, watch: false })
+  try {
+    expect(await run("trigger", "add", '{"n":1}')).toMatchObject({ code: 0, output: expect.stringContaining("sum: 2") })
+    expect(JSON.parse((await run("trigger", "add", '{"n":1}', "--json")).output)).toEqual({
+      output: { sum: 2, at: { $portask: "date", v: "1970-01-01T00:00:00.000Z" } },
+    })
+    expect((await run("trigger", "paid", '{"n":1}')).output).toContain("Published to paid")
+    expect((await run("trigger", "jobs", '{"n":1}', "--delay", "1s")).output).toContain("Sent to jobs")
+    expect((await run("trigger", "greet")).output).toContain("GET /hello/{name}")
+    expect((await run("trigger", "on-paid")).output).toContain("portask trigger paid")
+    expect((await run("trigger", "add", "{}", "--wait")).output).toContain("--wait doesn't apply")
+    expect(session.runtime.functions.calls.map((call) => call.functionId)).toEqual(["on-paid", "add", "add"])
+  } finally {
+    await session.close()
+  }
+})
+
 it("ends when a task file leaves something open", async () => {
   await run("init", "my-shop")
   await project.write("src/open.ts", "setInterval(() => {}, 1_000)\nexport {}")
@@ -129,7 +158,7 @@ it("ends when a task file leaves something open", async () => {
     cwd: project.root,
     timeout: 8_000,
   }).catch((error) => error)
-  expect(failed).toMatchObject({ code: 1, stderr: expect.stringContaining("This project has: hello, open") })
+  expect(failed).toMatchObject({ code: 1, stderr: expect.stringContaining("It has: hello, open, greet") })
 })
 
 it("formats values", () => {

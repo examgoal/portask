@@ -19,13 +19,15 @@ can't rely on.
 **In automated tests**, on every change:
 
 - one suite of behaviours runs on both the local engine and AWS's own simulator of Lambda durable functions
+- functions run on the local engine and in the Lambda handler, with events in the form that AWS documents
 - the deployer runs against a fake AWS, including deploys that fail halfway or overlap
 - a deployed bundle runs in plain Node.js
 - the code samples in these docs are type-checked
 
 **Not tried on a real account:**
 
-- everything new in version 0.2, such as `onFailure`, `deadLetterArn`, `logRetentionDays` and the deletion of old versions
+- **all [functions](/portask/functions/overview/)**: endpoints, topics, queues, `fn` and AWS events
+- everything else that is new in version 0.2, such as `onFailure`, `deadLetterArn`, `logRetentionDays` and the deletion of old versions
 - `vpc`, `role`, `policies` and `x86_64`
 - the China and GovCloud partitions
 - runs that last for days, and heavy load
@@ -50,6 +52,7 @@ You need Node.js 22.13 or newer. Types work with TypeScript 5.9 and 7.
 
 - Cloudflare Workers
 - a dashboard for deployed tasks. The Lambda console shows their steps
+- your own domain for endpoints, streamed responses and WebSockets
 - limits on how many runs of a task are active at once. [Limits](/portask/operate/limits/#concurrency) has a way to cap
   how many compute at once
 - running a failed run again from the step that failed

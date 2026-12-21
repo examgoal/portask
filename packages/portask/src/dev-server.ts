@@ -42,5 +42,8 @@ export function devServer(options: DevServerOptions = {}): ClientTransport {
     cancel: (runId) => request("/api/cancel", { runId }),
     completeEvent: (token, payload) => request("/api/events/complete", { token, payload }),
     failEvent: (token, error) => request("/api/events/fail", { token, error }),
+    publish: (message) => request("/api/publish", message),
+    send: (message) => request("/api/send", message),
+    call: (call) => request("/api/call", call),
   }
 }

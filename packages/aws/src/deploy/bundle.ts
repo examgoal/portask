@@ -7,7 +7,7 @@ import { PortaskError } from "portask"
 import { hash, type Target } from "../naming.ts"
 
 export interface TaskSource {
-  /** Absolute path of the file that exports the task. */
+  /** Absolute path of the file that exports the task or function. */
   file: string
   exportName: string
 }
@@ -20,14 +20,26 @@ export interface Bundle {
 /** Lambda's limit for code sent directly in a request. */
 const MAX_ZIP_BYTES = 50_000_000
 
-/** Builds one task, with everything it imports, into a zip that Lambda can run. */
-export async function bundleTask({ file, exportName }: TaskSource, target: Target, root: string): Promise<Bundle> {
+const RUNTIMES = {
+  task: { path: "@portask/aws/runtime", create: "createHandler" },
+  // Apart, so that plain functions don't carry the SDK for durable ones.
+  function: { path: "@portask/aws/runtime/functions", create: "createFunctionHandler" },
+}
+
+/** Builds one task or function, with everything it imports, into a zip that Lambda can run. */
+export async function bundle(
+  { file, exportName }: TaskSource,
+  kind: keyof typeof RUNTIMES,
+  options: Target & { deadLetter?: boolean },
+  root: string,
+): Promise<Bundle> {
+  const runtime = RUNTIMES[kind]
   const { outputFiles } = await build({
     stdin: {
       contents: [
-        `import { createHandler } from "@portask/aws/runtime"`,
-        `import { ${exportName} as task } from ${JSON.stringify(file)}`,
-        `export const handler = createHandler(task, ${JSON.stringify(target)})`,
+        `import { ${runtime.create} } from ${JSON.stringify(runtime.path)}`,
+        `import { ${exportName} as definition } from ${JSON.stringify(file)}`,
+        `export const handler = ${runtime.create}(definition, ${JSON.stringify(options)})`,
       ].join("\n"),
       resolveDir: root,
       sourcefile: "portask-entry.ts",
@@ -35,7 +47,7 @@ export async function bundleTask({ file, exportName }: TaskSource, target: Targe
     },
     absWorkingDir: root,
     // The project may not have installed @portask/aws itself, only the CLI that brought it.
-    alias: { "@portask/aws/runtime": runtimePath() },
+    alias: { [runtime.path]: runtimePath(kind) },
     outfile: "index.mjs",
     bundle: true,
     write: false,
@@ -72,9 +84,10 @@ export async function bundleTask({ file, exportName }: TaskSource, target: Targe
 }
 
 /** This package's own runtime entry: the source while developing portask itself, otherwise the build. */
-function runtimePath(): string {
-  const source = fileURLToPath(new URL("../runtime/index.ts", import.meta.url))
-  return existsSync(source) ? source : fileURLToPath(import.meta.resolve("@portask/aws/runtime"))
+function runtimePath(kind: keyof typeof RUNTIMES): string {
+  const file = kind === "task" ? "index" : "functions"
+  const source = fileURLToPath(new URL(`../runtime/${file}.ts`, import.meta.url))
+  return existsSync(source) ? source : fileURLToPath(import.meta.resolve(RUNTIMES[kind].path))
 }
 
 /** Turns esbuild's error into one line per problem. */

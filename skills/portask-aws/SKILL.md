@@ -1,21 +1,25 @@
 ---
 name: portask-aws
-description: Deploy, configure, watch and debug portask tasks on AWS Lambda. Use when the user wants to deploy or destroy a portask stage, set up CI deploys, IAM permissions, environment variables, alerts or limits for portask tasks, or find out why a deployed run failed. Says which commands change the user's AWS account and need their consent.
+description: Deploy, configure, watch and debug portask tasks and functions on AWS (Lambda, API Gateway, SNS, SQS, EventBridge). Use when the user wants to deploy or destroy a portask stage, set up CI deploys, IAM permissions, environment variables, alerts or limits for portask code, or find out why a deployed run, endpoint or message failed. Says which commands change the user's AWS account and need their consent.
 license: MIT
 ---
 
 # portask on AWS
 
-`portask deploy` turns each task into a Lambda durable function in the user's own account. There is no portask server and no
+`portask deploy` turns each task into a Lambda durable function in the user's own account, and each function into an ordinary one
+with the API Gateway route, SNS topic, SQS queue, EventBridge rule or schedule that calls it. There is no portask server and no
 state file.
 
 ## What needs consent
 
 These change the user's AWS account. Run them only when the user asked for exactly that, with the stage they named:
 
-- `npx portask deploy` creates and updates functions, a role and schedules
-- `npx portask deploy --prune` also deletes tasks that left the project, and stops their runs
-- `npx portask destroy --stage <name>` stops all runs of a stage and deletes it, with its run history
+- `npx portask deploy` creates and updates Lambda functions, a role, schedules, topics, queues, rules and an API. **Endpoints
+  are public** as soon as they are deployed
+- `npx portask deploy --prune` also deletes what left the project: it stops runs, and deletes queues with their
+  messages
+- `npx portask destroy --stage <name>` stops all runs of a stage and deletes it, with its run history, its queues
+  and the address of its endpoints
 - `npx portask trigger … --stage <name>` and `npx portask runs <id> --stage <name> --cancel` act on real data
 
 Never add `--yes` on your own. If a command asks for a confirmation, let the user answer it.
@@ -31,7 +35,8 @@ These only read: `npx portask deploy --stage <name> --dry-run`, `npx portask des
 3. Look for surprises in the plan: `delete`, an unexpected `create` (often a changed `id` or `app`), or tasks that are "no
    longer in the project".
 4. After the user's go-ahead, run it without `--dry-run`.
-5. Try one task: `npx portask trigger <task> '<json>' --stage <name> --wait`, if it is safe to run for real.
+5. If there are `http` functions, the deploy prints their address. Say which of them don't check who is calling.
+6. Try one task: `npx portask trigger <task> '<json>' --stage <name> --wait`, if it is safe to run for real.
 
 Active runs finish on the version they started with, so changing a task's steps is safe. Changing the **input** of a task that
 others call isn't: keep accepting the old form until old runs have ended.
@@ -63,16 +68,20 @@ export default defineConfig({
 Others: `architecture`, `environment`, `policies`, `role`, `vpc`, and `deadLetterArn`, an SQS queue for runs that failed or
 never started.
 
+- `timeout` is 60 by default for functions, and 30 at most for `http`.
 - Lambda allows 4 KB of environment variables. For secrets, read AWS Secrets Manager inside the step that needs them.
-- A task that uses other AWS services needs a managed policy in `policies`. All tasks of a stage share one role.
+- Code that uses other AWS services needs a managed policy in `policies`. Everything in a stage shares one role.
 - Packages with native code (`.node` files) can't be bundled.
 
-## Permissions of the app that triggers tasks
+## Permissions of the app that uses the client
 
 On `arn:aws:lambda:<region>:<account>:function:<app>_<stage>_*` and the same with `:*` at the end:
 `lambda:InvokeFunction`, `lambda:ListDurableExecutionsByFunction`, `lambda:GetDurableExecution`,
 `lambda:StopDurableExecution`, `lambda:SendDurableExecutionCallbackSuccess` and
 `lambda:SendDurableExecutionCallbackFailure`.
+
+To publish and send messages: `sns:Publish` on `arn:aws:sns:<region>:<account>:<app>_<stage>_*`, and `sqs:GetQueueUrl` and
+`sqs:SendMessage` on `arn:aws:sqs:<region>:<account>:<app>_<stage>_*`.
 
 Policies for deploying are in <https://examgoal.github.io/portask/operate/permissions/>.
 
@@ -96,7 +105,20 @@ Policies for deploying are in <https://examgoal.github.io/portask/operate/permis
 Fix the code, add a test that shows the failure, and deploy. The failed run stays failed, so trigger a new one if its work
 still has to be done, and check first which of its steps already took effect.
 
+## Find out why a function failed
+
+1. `aws logs tail /aws/lambda/<app>_<stage>_<id> --since 1h`. Each line is a JSON object with the `functionId` and `requestId`.
+2. Messages that a queue gave up on are in the SQS queue `<app>_<stage>_<id>-dead`, with an `error` attribute.
+
+| What you see                                | Likely cause                                                                                |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `500` with "Internal server error"          | The function threw. The log has the error. No line: it ran out of time or memory            |
+| `{"message":"Not Found"}`                   | No route matches. Check the method, and for a slash at the end                              |
+| The browser reports CORS                    | The page's origin is missing in `http.cors` of the config                                   |
+| S3 uploads don't start the function         | The bucket doesn't send its events to EventBridge, or the key doesn't match                 |
+| A message is handled again and again        | The function takes longer than its `timeout`, or throws                                     |
+
 ## Before production
 
-Go through <https://examgoal.github.io/portask/operate/checklist/> with the user. The points most often missed: an alert when a
-run fails (`onFailure`, or an EventBridge rule), idempotency keys on triggers, and deploys that run one at a time from CI.
+Go through <https://examgoal.github.io/portask/operate/checklist/> with the user. The points most often missed: endpoints that don't check
+who is calling, an alarm on dead letter queues, an alert when a run fails (`onFailure`, or an EventBridge rule), idempotency keys on triggers, and deploys that run one at a time from CI.

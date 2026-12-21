@@ -1,21 +1,62 @@
 ---
-title: Durable background tasks for TypeScript
-description: portask gives TypeScript functions durable steps, sleeps and events, and runs them in your own AWS account.
+title: Serverless functions and durable tasks for TypeScript
+description: Typed HTTP endpoints, queues, topics and durable tasks in TypeScript, deployed to your own AWS account.
 template: splash
 hero:
-  title: Background tasks that can wait a week
-  tagline: Write an ordinary TypeScript function. portask records every step, so it survives crashes and deploys, and uses no compute while it sleeps. It runs in your own AWS account.
+  title: Functions that answer now, tasks that can wait a week
+  tagline: Write endpoints, queues, topics and durable background tasks as typed TypeScript functions. portask runs them on your laptop and deploys them to Lambda in your own AWS account.
   actions:
     - text: Get started
       link: /portask/start/quickstart/
       icon: right-arrow
-    - text: How it works
-      link: /portask/start/how-it-works/
+    - text: Functions or tasks?
+      link: /portask/functions/overview/
       variant: minimal
 ---
 
 import Pair from "../../components/Pair.astro"
 import RunTimeline from "../../components/RunTimeline.astro"
+
+## Ordinary functions
+
+An endpoint, a topic, a queue or a schedule is one definition in your code. `portask deploy` makes the Lambda function, and the
+API Gateway, SNS, SQS or EventBridge setup that calls it.
+
+```ts title="src/functions/orders.ts"
+import { http, queue, subscribe, topic } from "portask"
+import { z } from "zod"
+
+export const orderPaid = topic({ id: "order-paid", schema: z.object({ orderId: z.string() }) })
+
+export const pay = http({
+  id: "pay",
+  route: "POST /orders/{id}/payments",
+  body: z.object({ amount: z.number().positive() }),
+  run: async ({ params, body }, ctx) => {
+    const payment = await payments.charge({ orderId: params.id, amount: body.amount })
+    await ctx.publish(orderPaid, { orderId: params.id })
+    return payment // sent as JSON
+  },
+})
+
+export const onPaid = subscribe({
+  id: "on-paid",
+  topic: orderPaid,
+  run: ({ orderId }, ctx) => ctx.send(printLabel, { orderId }),
+})
+
+export const printLabel = queue({
+  id: "print-label",
+  schema: z.object({ orderId: z.string() }),
+  concurrency: 5,
+  run: async ({ orderId }, ctx) => ctx.log.info("Printing", { orderId }),
+})
+```
+
+## Tasks that can wait
+
+When work has several steps, waits for a person or takes days, make it a task. Each step is recorded, so the task survives
+crashes and deploys, and uses no compute while it sleeps.
 
 <Pair>
 
@@ -55,22 +96,23 @@ export const onboard = task({
 
 ## What you get
 
-**Steps that are recorded.** A step that has finished never runs again. After a crash, a deploy or a week of sleep, the
-task continues where it was. A step that throws is [retried](/portask/write/steps/#retries).
+**Types from end to end.** Path parameters, bodies, messages, task inputs and outputs are checked in your editor, without code
+generation. Schemas check them again at run time.
 
-**Types from end to end.** Task IDs, inputs, outputs and event payloads are checked in your editor, without code
-generation. A step result that can't be stored is a type error.
+**Nothing to host.** Everything runs on AWS's own services in your account: Lambda, API Gateway, SNS, SQS and EventBridge. There is
+no portask server or database, and no portask account.
 
-**Nothing to host.** Tasks become Lambda [durable functions](https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html)
-in your account. There is no portask server, queue or database, and no portask account.
+**The same on your laptop.** [`portask dev`](/portask/start/local-development/) serves your endpoints, delivers messages with
+retries, and replays tasks the way AWS does, with a dashboard to look inside. [Tests](/portask/write/testing/) run week-long
+tasks in milliseconds.
 
-**The same behaviour on your laptop.** [`portask dev`](/portask/start/local-development/) replays tasks the way AWS does,
-with a dashboard to look inside them. [Tests](/portask/write/testing/) run week-long tasks in milliseconds.
+**Steps that are recorded.** A step of a task that has finished never runs again. One that throws is
+[retried](/portask/write/steps/#retries).
 
-**Your code stays portable.** Tasks don't import anything from AWS. An [adapter](/portask/project/adapters/) brings them
-to another platform.
+**Your code stays portable.** Apart from triggers for AWS events, nothing you write imports from AWS. An
+[adapter](/portask/project/adapters/) brings it to another platform.
 
-## Start a task from your app
+## Use it from your app
 
 ```ts title="src/app.ts"
 import { aws } from "@portask/aws"
@@ -81,6 +123,8 @@ const client = createClient<typeof tasks>(aws({ app: "shop", stage: "prod" }))
 
 const run = await client.trigger("onboard-user", { userId: "u1" }, { idempotencyKey: "u1" })
 ```
+
+The client also [publishes, sends and calls functions](/portask/start/trigger/#topics-queues-and-functions).
 
 ## Is it ready?
 

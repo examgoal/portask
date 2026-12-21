@@ -1,5 +1,5 @@
 import { useState } from "preact/hooks"
-import type { Json, OperationRecord } from "./api.ts"
+import type { Json, LogLine, OperationRecord, SerializedError } from "./api.ts"
 
 export type State = "running" | "waiting" | "completed" | "failed" | "cancelled" | "timed-out"
 
@@ -88,5 +88,54 @@ export function JsonForm({ label, initial, submit, onSubmit, onCancel }: JsonFor
         )}
       </div>
     </form>
+  )
+}
+
+export function ErrorBox({ error }: { error: SerializedError }) {
+  return (
+    <div class="error">
+      <strong>{error.name}</strong>
+      <p>{error.message}</p>
+      {error.cause && (
+        <>
+          <span class="muted">Caused by</span>
+          <ErrorBox error={error.cause} />
+        </>
+      )}
+      {!error.cause && error.stack && (
+        <details>
+          <summary>Stack trace</summary>
+          <pre>{error.stack}</pre>
+        </details>
+      )}
+    </div>
+  )
+}
+
+export function Value({ title, text }: { title: string; text: string }) {
+  return (
+    <>
+      <h2>{title}</h2>
+      <pre>{text}</pre>
+    </>
+  )
+}
+
+export function Logs({ logs }: { logs: readonly Pick<LogLine, "at" | "level" | "message" | "data">[] }) {
+  return (
+    <>
+      <h2>Logs</h2>
+      <ol class="logs mono">
+        {logs.map((line, index) => (
+          <li key={index} class={line.level}>
+            <time dateTime={new Date(line.at).toISOString()}>{new Date(line.at).toLocaleTimeString()}</time>
+            <span class="level">{line.level}</span>
+            <span>
+              {line.message} {line.data && <span class="muted">{JSON.stringify(line.data)}</span>}
+            </span>
+          </li>
+        ))}
+      </ol>
+    </>
   )
 }

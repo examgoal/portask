@@ -34,6 +34,12 @@ type ScheduleInput<I> = [I] extends [void]
   ? { input?: undefined }
   : { /** The input for scheduled runs, or a function that makes it. */ input: I | ((tick: ScheduleTick) => I) }
 
+/** A cron schedule as it is written in a definition. */
+export type ScheduleOptions<Cron extends string, Input> = {
+  cron: CheckCron<Cron>
+  timezone?: string
+} & ScheduleInput<Input>
+
 export interface Schedule {
   readonly cron: string
   readonly timezone: string
@@ -59,7 +65,7 @@ export interface TaskOptions<Id extends string, S extends Schema | undefined, Ou
   /** Fails a run that takes longer than this, waits included. Default `"30d"`, at most `"366d"`. */
   maxDuration?: Duration
   /** Runs the task on a five-field cron schedule. `timezone` defaults to `"UTC"`. */
-  schedule?: { cron: CheckCron<Cron>; timezone?: string } & ScheduleInput<SchemaInput<S>>
+  schedule?: ScheduleOptions<Cron, SchemaInput<S>>
   /**
    * Called when a run has failed, for example to tell someone. It runs like a step, with the task's
    * retry policy, and the run still fails afterwards. Not called for runs that are cancelled, take
@@ -146,7 +152,7 @@ export function task<
   })
 }
 
-function resolveSchedule(
+export function resolveSchedule(
   { cron, timezone = "UTC", input }: { cron: string; timezone?: string; input?: unknown },
   where: string,
 ): Schedule {

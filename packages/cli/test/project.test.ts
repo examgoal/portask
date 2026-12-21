@@ -1,7 +1,7 @@
 import { mkdir, symlink } from "node:fs/promises"
 import path from "node:path"
 import { afterEach, expect, it, vi } from "vitest"
-import { loadProject, loadTasks } from "../src/project.ts"
+import { loadDefinitions, loadProject } from "../src/project.ts"
 import { config, makeProject } from "./helpers.ts"
 
 let cleanUp: (() => Promise<void>) | undefined
@@ -55,7 +55,7 @@ export { a }
 export const b = task({ id: "b", run: async () => calls.length })`,
     "src/tasks/a.test.ts": 'throw new Error("must not be loaded")',
   })
-  const { tasks, events } = await loadTasks(await loadProject(root))
+  const { tasks, events } = await loadDefinitions(await loadProject(root))
   expect(tasks.map(({ task, exportName, file }) => [task.id, exportName, path.relative(root, file)])).toEqual([
     ["a", "a", path.join("src", "tasks", "a.ts")],
     ["b", "b", path.join("src", "tasks", "nested", "b.ts")],
@@ -80,7 +80,7 @@ export const a = task({ id: "a", run: async () => [Size.Small, version, typeof _
   })
   await mkdir(path.join(root, "app/node_modules/@acme"), { recursive: true })
   await symlink(path.join(root, "packages/shared"), path.join(root, "app/node_modules/@acme/shared"), "junction")
-  const { tasks, sources } = await loadTasks(await loadProject(path.join(root, "app")))
+  const { tasks, sources } = await loadDefinitions(await loadProject(path.join(root, "app")))
   expect(await tasks[0]!.task.run(undefined, undefined as never)).toEqual(["s", "1.0", "string"])
   expect(sources).toContain(path.join(root, "packages/shared/size.ts"))
   expect(sources.some((file) => file.includes("index.cjs"))).toBe(false)
@@ -93,8 +93,8 @@ it("lets a step import a module later, even after a reload", async () => {
 export const a = task({ id: "a", run: async () => (await import("../lazy")).value })`,
   })
   const loaded = await loadProject(root)
-  const { tasks } = await loadTasks(loaded)
-  await loadTasks(loaded)
+  const { tasks } = await loadDefinitions(loaded)
+  await loadDefinitions(loaded)
   expect(await tasks[0]!.task.run(undefined, undefined as never)).toBe(42)
 })
 
@@ -110,13 +110,48 @@ it.each([
     "src/tasks/a.ts": 'import { task } from "portask"\nexport const a = task({ id: "a", run: async () => 1 })',
   })
   for (const [name, content] of Object.entries(files)) await write(`src/tasks/${name}`, content)
-  await expect(loadTasks(await loadProject(root))).rejects.toThrow(message)
+  await expect(loadDefinitions(await loadProject(root))).rejects.toThrow(message)
 })
 
 it("explains when nothing matches", async () => {
   const { root, write } = await project({})
   const loaded = await loadProject(root)
-  await expect(loadTasks(loaded)).rejects.toThrow("No task files match")
+  await expect(loadDefinitions(loaded)).rejects.toThrow("No files match")
   await write("src/tasks/empty.ts", "export const nothing = 1")
-  await expect(loadTasks(loaded)).rejects.toThrow("No tasks are exported")
+  await expect(loadDefinitions(loaded)).rejects.toThrow("No tasks or functions are exported")
+})
+
+it("finds functions and topics, in either folder", async () => {
+  const project = await makeProject({
+    "portask.config.ts": config,
+    "src/functions/a.ts": `import { http, queue, subscribe, task, topic, unchecked } from "portask"
+export const paid = topic({ id: "paid", schema: unchecked<string>() })
+const hidden = topic({ id: "hidden", schema: unchecked<string>() })
+export const receipt = subscribe({ id: "receipt", topic: hidden, run: () => {} })
+export const get = http({ id: "get", route: "GET /", run: () => {} })
+export const work = task({ id: "work", run: async () => {} })`,
+    "src/tasks/b.ts": `import { queue, unchecked } from "portask"
+export { paid } from "../functions/a.js"
+export const jobs = queue({ id: "jobs", schema: unchecked<string>(), run: () => {} })`,
+  })
+  const found = await loadDefinitions(await loadProject(project.root))
+  expect(found.functions.map(({ fn }) => [fn.id, fn.kind])).toEqual([
+    ["get", "http"],
+    ["jobs", "queue"],
+    ["receipt", "subscriber"],
+  ])
+  expect(found.topics.map(({ id }) => id)).toEqual(["hidden", "paid"])
+  expect(found.tasks.map(({ task }) => task.id)).toEqual(["work"])
+
+  await project.write(
+    "src/tasks/b.ts",
+    'import { task } from "portask"\nexport const get = task({ id: "get", run: async () => {} })',
+  )
+  await expect(loadDefinitions(await loadProject(project.root))).rejects.toThrow(/"get" is taken twice: by a function/)
+  await project.write(
+    "src/tasks/b.ts",
+    'import { http } from "portask"\nexport const root = http({ id: "root", route: "GET /", run: () => {} })',
+  )
+  await expect(loadDefinitions(await loadProject(project.root))).rejects.toThrow("have the same route: GET /")
+  await project.remove()
 })

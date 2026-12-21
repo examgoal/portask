@@ -1,5 +1,6 @@
 // Names that samples use without defining them.
 import type { Client, EventDefinition, RunHandle, Schema, TaskContext } from "portask"
+import type * as sampleFunctions from "./src/functions/index"
 import type * as sampleTasks from "./src/tasks/index"
 
 declare global {
@@ -9,7 +10,7 @@ declare global {
     email: string
   }
   const ctx: TaskContext
-  const client: Client<typeof sampleTasks>
+  const client: Client<typeof sampleTasks & typeof sampleFunctions>
   const run: RunHandle<"resize-image", { key: string }>
   const approval: EventDefinition<"approval", Schema<{ ok: boolean }>>
   const sendEmail: typeof sampleTasks.sendEmail
@@ -25,7 +26,11 @@ declare global {
 
   const db: {
     users: { get(id: string): Promise<User> }
-    orders: { insert(order: unknown): Promise<void>; listFor(userId: string): Promise<{ id: string }[]> }
+    orders: {
+      get(id: string): Promise<{ id: string; total: number } | undefined>
+      insert(order: unknown): Promise<void>
+      listFor(userId: string): Promise<{ id: string }[]>
+    }
   }
   const orm: { users: { find(id: string): Promise<User & { save(): void }> } }
   const mailer: { send(to: string, text?: string): Promise<string> }

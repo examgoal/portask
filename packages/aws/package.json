@@ -1,7 +1,7 @@
 {
   "name": "@portask/aws",
   "version": "0.1.1",
-  "description": "AWS Lambda durable functions adapter, client and deployer for portask.",
+  "description": "Runs portask functions and durable tasks on AWS Lambda, API Gateway, SNS, SQS and EventBridge.",
   "license": "MIT",
   "homepage": "https://examgoal.github.io/portask/",
   "bugs": "https://github.com/examgoal/portask/issues",
@@ -23,7 +23,11 @@
     "durable-execution",
     "background-jobs",
     "serverless",
-    "typescript"
+    "typescript",
+    "api-gateway",
+    "sqs",
+    "sns",
+    "eventbridge"
   ],
   "files": [
     "dist"
@@ -38,6 +42,16 @@
       "@portask/source": "./src/runtime/index.ts",
       "types": "./dist/runtime.d.mts",
       "default": "./dist/runtime.mjs"
+    },
+    "./runtime/functions": {
+      "@portask/source": "./src/runtime/functions.ts",
+      "types": "./dist/runtime-functions.d.mts",
+      "default": "./dist/runtime-functions.mjs"
+    },
+    "./events": {
+      "@portask/source": "./src/events.ts",
+      "types": "./dist/events.d.mts",
+      "default": "./dist/events.mjs"
     },
     "./deploy": {
       "@portask/source": "./src/deploy/index.ts",
@@ -57,6 +71,14 @@
         "types": "./dist/runtime.d.mts",
         "default": "./dist/runtime.mjs"
       },
+      "./runtime/functions": {
+        "types": "./dist/runtime-functions.d.mts",
+        "default": "./dist/runtime-functions.mjs"
+      },
+      "./events": {
+        "types": "./dist/events.d.mts",
+        "default": "./dist/events.mjs"
+      },
       "./deploy": {
         "types": "./dist/deploy.d.mts",
         "default": "./dist/deploy.mjs"
@@ -72,10 +94,14 @@
     "test:live": "vitest run --config vitest.live.config.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-apigatewayv2": "^3.1194.0",
     "@aws-sdk/client-cloudwatch-logs": "^3.1194.0",
+    "@aws-sdk/client-eventbridge": "^3.1194.0",
     "@aws-sdk/client-iam": "^3.1194.0",
     "@aws-sdk/client-lambda": "^3.1194.0",
     "@aws-sdk/client-scheduler": "^3.1194.0",
+    "@aws-sdk/client-sns": "^3.1194.0",
+    "@aws-sdk/client-sqs": "^3.1194.0",
     "@aws-sdk/client-sts": "^3.1194.0",
     "@aws/durable-execution-sdk-js": "^3.3.0",
     "esbuild": "^0.28.2",

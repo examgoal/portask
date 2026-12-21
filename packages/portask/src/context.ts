@@ -1,5 +1,6 @@
 import type { Duration } from "./duration.ts"
 import type { AnyEvent, EventPayload, EventToken } from "./event.ts"
+import type { AnyQueue, AnyTopic, QueueMessage, SendOptions, TopicMessage } from "./functions/define.ts"
 import type { RetryPolicy } from "./retry.ts"
 import type { RequireSerializable } from "./serializable.ts"
 import type { AnyTask, InputArgs, RunHandle, TaskInput, TaskOutput } from "./task.ts"
@@ -85,6 +86,11 @@ export interface TaskContext {
   call<T extends AnyTask>(task: T, ...input: InputArgs<TaskInput<T>>): Promise<TaskOutput<T>>
   /** Starts another task and continues without waiting for it. */
   start<T extends AnyTask>(task: T, ...input: InputArgs<TaskInput<T>>): Promise<RunHandle<T["id"], TaskOutput<T>>>
+
+  /** Sends a message to every subscriber of a topic. Retried like a step, so it can arrive twice. */
+  publish<T extends AnyTopic>(topic: T, message: TopicMessage<T>): Promise<void>
+  /** Adds a message to a queue. Retried like a step, so it can arrive twice. */
+  send<Q extends AnyQueue>(queue: Q, message: QueueMessage<Q>, options?: SendOptions): Promise<void>
 
   /** Pauses the run until the event is completed from outside, and returns its payload. */
   waitForEvent<E extends AnyEvent>(name: string, event: E, options: WaitForEventOptions): Promise<EventPayload<E>>

@@ -1,8 +1,20 @@
-import type { Envelope, StartRequest } from "./adapter/engine.ts"
+import type { CallRequest, Envelope, PublishRequest, SendRequest, StartRequest } from "./adapter/engine.ts"
 import { decode, encode, type Json } from "./codec.ts"
 import { type Duration, durationToMs } from "./duration.ts"
 import { deserializeError, PortaskError, type SerializedError, serializeError } from "./errors.ts"
 import { type AnyEvent, type EventInput, type EventToken, isEvent } from "./event.ts"
+import {
+  type AnyFn,
+  type AnyQueue,
+  type AnyTopic,
+  delaySeconds,
+  type FnInput,
+  type FnOutput,
+  type QueueMessage,
+  type SendOptions,
+  type TopicMessage,
+} from "./functions/define.ts"
+import { publishRequest, sendRequest } from "./functions/handle.ts"
 import { parse } from "./schema.ts"
 import { type AnyTask, type InputArgs, isTask, type RunHandle, type TaskInput, type TaskOutput } from "./task.ts"
 
@@ -27,6 +39,10 @@ export interface ClientTransport {
   cancel(runId: string): Promise<void>
   completeEvent(token: EventToken, payload: Json): Promise<void>
   failEvent(token: EventToken, error: SerializedError): Promise<void>
+  publish(request: PublishRequest): Promise<void>
+  send(request: SendRequest): Promise<void>
+  /** Calls a plain function and resolves with its encoded result. */
+  call(request: CallRequest): Promise<Json>
 }
 
 interface RunBase<Id extends string> {
@@ -64,6 +80,9 @@ export interface WaitOptions {
 
 type TasksIn<M> = { [K in keyof M as M[K] extends AnyTask ? M[K]["id"] : never]: M[K] }
 type EventsIn<M> = { [K in keyof M as M[K] extends AnyEvent ? M[K]["id"] : never]: M[K] }
+type TopicsIn<M> = { [K in keyof M as M[K] extends AnyTopic ? M[K]["id"] : never]: M[K] }
+type QueuesIn<M> = { [K in keyof M as M[K] extends AnyQueue ? M[K]["id"] : never]: M[K] }
+type FnsIn<M> = { [K in keyof M as M[K] extends AnyFn ? M[K]["id"] : never]: M[K] }
 type OrOptions<Args extends unknown[]> = [...Args, options?: TriggerOptions]
 
 export interface Client<M> {
@@ -79,6 +98,25 @@ export interface Client<M> {
     task: T,
     ...args: OrOptions<InputArgs<TaskInput<T>>>
   ): Promise<RunHandle<T["id"], TaskOutput<T>>>
+
+  /** Sends a message to every subscriber of a topic. Pass the topic itself to also check the message first. */
+  publish<Id extends keyof TopicsIn<M> & string>(id: Id, message: TopicMessage<TopicsIn<M>[Id]>): Promise<void>
+  publish<T extends AnyTopic>(topic: T, message: TopicMessage<T>): Promise<void>
+
+  /** Adds a message to a queue. Pass the queue itself to also check the message first. */
+  send<Id extends keyof QueuesIn<M> & string>(
+    id: Id,
+    message: QueueMessage<QueuesIn<M>[Id]>,
+    options?: SendOptions,
+  ): Promise<void>
+  send<Q extends AnyQueue>(queue: Q, message: QueueMessage<Q>, options?: SendOptions): Promise<void>
+
+  /** Calls a plain function, waits for it and returns its result. Throws what the function threw. */
+  call<Id extends keyof FnsIn<M> & string>(
+    id: Id,
+    ...input: InputArgs<FnInput<FnsIn<M>[Id]>>
+  ): Promise<FnOutput<FnsIn<M>[Id]>>
+  call<F extends AnyFn>(fn: F, ...input: InputArgs<FnInput<F>>): Promise<FnOutput<F>>
 
   readonly runs: {
     get<Id extends string, Output>(run: RunHandle<Id, Output>): Promise<Run<Output, Id>>
@@ -121,6 +159,29 @@ export function createClient<M = Record<never, never>>(transport: ClientTranspor
       if (idempotencyKey === "") throw new TypeError("idempotencyKey must not be empty")
       const { runId } = await transport.start({ taskId, payload, ...(idempotencyKey && { idempotencyKey }) })
       return { id: runId, taskId }
+    },
+    async publish(target: AnyTopic | string, message: unknown) {
+      await transport.publish(
+        typeof target === "string"
+          ? { topicId: target, message: encode(message, `message for topic "${target}"`) }
+          : await publishRequest(target, message),
+      )
+    },
+    async send(target: AnyQueue | string, message: unknown, options: SendOptions = {}) {
+      if (typeof target !== "string") return transport.send(await sendRequest(target, message, options))
+      const seconds = delaySeconds(options)
+      await transport.send({
+        queueId: target,
+        message: encode(message, `message for queue "${target}"`),
+        ...(seconds !== undefined && { delaySeconds: seconds }),
+      })
+    },
+    async call(target: AnyFn | string, input?: unknown) {
+      const functionId = typeof target === "string" ? target : target.id
+      const what = `input for function "${functionId}"`
+      if (typeof target !== "string" && target.input) await parse(target.input, input, what)
+      const payload: Envelope = input === undefined ? { portask: 1 } : { portask: 1, input: encode(input, what) }
+      return decode(await transport.call({ functionId, payload }))
     },
     runs: {
       get,

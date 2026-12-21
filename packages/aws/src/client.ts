@@ -8,15 +8,27 @@ import {
   SendDurableExecutionCallbackSuccessCommand,
   StopDurableExecutionCommand,
 } from "@aws-sdk/client-lambda"
+import type { SNSClient } from "@aws-sdk/client-sns"
+import type { SQSClient } from "@aws-sdk/client-sqs"
 import { IdempotencyConflictError, NotFoundError } from "portask"
-import type { ClientTransport, Json, RunRecord, RunStatus, StartRequest } from "portask/adapter"
-import { ALIAS, assertTarget, executionName, functionName, type Target } from "./naming.ts"
+import {
+  type ClientTransport,
+  deserializeError,
+  type Json,
+  type RunRecord,
+  type RunStatus,
+  type StartRequest,
+} from "portask/adapter"
+import { createMessenger } from "./messages.ts"
+import { ALIAS, assertTarget, executionName, functionName, type Location, type Target } from "./naming.ts"
 import { fromErrorObject, toErrorObject } from "./runtime/errors.ts"
 
 export interface AwsClientOptions extends Target {
   region?: string
   /** An existing Lambda client, for example with custom credentials. */
   lambda?: LambdaClient
+  sns?: SNSClient
+  sqs?: SQSClient
 }
 
 const STATUSES: Record<string, RunStatus> = {
@@ -39,10 +51,17 @@ interface KnownRun {
   acceptedAt?: Date
 }
 
-/** Connects a client to tasks deployed on AWS. */
+/** Connects a client to what is deployed on AWS. */
 export function aws(options: AwsClientOptions): ClientTransport {
   assertTarget(options)
   const lambda = options.lambda ?? createLambda(options)
+  const messenger = createMessenger({
+    target: options,
+    ...(options.region && { region: options.region }),
+    ...(options.sns && { sns: options.sns }),
+    ...(options.sqs && { sqs: options.sqs }),
+    locate: () => locate(lambda),
+  })
   const known = new Map<string, KnownRun>()
 
   const remember = (runId: string, run: KnownRun): KnownRun => {
@@ -146,7 +165,44 @@ export function aws(options: AwsClientOptions): ClientTransport {
         .send(new SendDurableExecutionCallbackFailureCommand({ CallbackId: token, Error: toErrorObject(error) }))
         .catch(rethrowToken)
     },
+
+    publish: messenger.publish,
+    send: messenger.send,
+
+    async call({ functionId, payload }) {
+      const { FunctionError: failed, Payload: bytes } = await lambda
+        .send(
+          new InvokeCommand({
+            FunctionName: functionName(options, functionId),
+            Qualifier: ALIAS,
+            Payload: Buffer.from(JSON.stringify(payload)),
+          }),
+        )
+        .catch(rethrow(`Function "${functionId}" is not deployed to ${options.app}/${options.stage}`))
+      const result = JSON.parse(Buffer.from(bytes ?? "null").toString()) as Json
+      if (!failed) return result
+      // Lambda passes on the name and message of an error, and its stack as lines.
+      const { errorType, errorMessage, trace } = result as {
+        errorType?: string
+        errorMessage?: string
+        trace?: string[]
+      }
+      throw deserializeError({
+        name: errorType ?? "Error",
+        message: errorMessage ?? `Function "${functionId}" failed`,
+        ...(trace && { stack: trace.join("\n") }),
+      })
+    },
   }
+}
+
+/** Topics are addressed by ARN, which has the account's number in it. */
+async function locate(lambda: LambdaClient): Promise<Location> {
+  const { GetCallerIdentityCommand, STSClient } = await import("@aws-sdk/client-sts")
+  const { credentials, region } = lambda.config
+  const sts = new STSClient({ credentials, region })
+  const { Account, Arn } = await sts.send(new GetCallerIdentityCommand({}))
+  return { account: Account!, partition: Arn!.split(":")[1]!, region: await region() }
 }
 
 /** Starts a run through the Lambda API. Also used by tasks that start other tasks. */

@@ -7,25 +7,27 @@ Install `@portask/cli` as a dev dependency and run commands with `npx portask`. 
 
 ## `portask init [app-name]`
 
-Adds `portask.config.ts` and `src/tasks/hello.ts`. Existing files are kept.
+Adds `portask.config.ts`, `src/tasks/hello.ts` and `src/functions/greet.ts`. Existing files are kept.
 
 ## `portask dev`
 
-Runs your tasks on this machine, with a [dashboard](/portask/start/local-development/).
+Runs your tasks and functions on this machine, with a [dashboard](/portask/start/local-development/).
 
 | Option            |                                                        |
 | ----------------- | ------------------------------------------------------ |
 | `--port <number>` | Port to listen on. Default: 4400, or the next free one |
-| `--no-schedules`  | Don't start scheduled tasks                            |
+| `--api-port <number>` | Port for your [HTTP endpoints](/portask/functions/http/). Default: the one after `--port` |
+| `--no-schedules`  | Don't start anything on a schedule                     |
 
-## `portask trigger <task> [input]`
+## `portask trigger <id> [input]`
 
-Starts a task. The input is JSON.
+Starts a task, calls an `fn`, or sends a message to a queue or topic. The input is JSON.
 
 | Option            |                                                         |
 | ----------------- | ------------------------------------------------------- |
-| `--wait`          | Wait for the run to finish and print its output         |
-| `--key <text>`    | Idempotency key: the same key never starts a second run |
+| `--wait`          | For a task: wait for the run to finish and print its output |
+| `--key <text>`    | For a task: the same key never starts a second run      |
+| `--delay <time>`  | For a queue: hold the message back, for example `30s`   |
 | `--stage <name>`  | Use this stage on AWS instead of the dev server         |
 | `--region <name>` | AWS region                                              |
 | `--json`          | Print JSON, for scripts                                 |
@@ -47,15 +49,15 @@ Lists recent runs, or shows or cancels one.
 
 ## `portask deploy`
 
-[Deploys](/portask/operate/deploy/) your tasks to AWS Lambda.
+[Deploys](/portask/operate/deploy/) your tasks and functions to AWS, and prints the address of your endpoints.
 
 | Option            |                                                              |
 | ----------------- | ------------------------------------------------------------ |
 | `--stage <name>`  | Which copy of the app to deploy. Default: `dev`              |
 | `--region <name>` | AWS region                                                   |
 | `--dry-run`       | Show what would change, and change nothing                   |
-| `--prune`         | Also delete deployed tasks that are no longer in the project |
-| `--yes`           | Don't ask before deleting tasks                              |
+| `--prune`         | Also delete what is deployed but no longer in the project    |
+| `--yes`           | Don't ask before deleting                                    |
 
 ## `portask destroy --stage <name>`
 

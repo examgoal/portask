@@ -18,7 +18,7 @@ const from = (exportName: string, task: AnyTask) => ({ file, exportName, task })
 const both = [from("hello", hello), from("nightly", nightly)]
 
 let cloud: FakeAws
-const plan = (tasks: DeployOptions["tasks"], options: Partial<DeployOptions> = {}) =>
+const plan = (tasks: NonNullable<DeployOptions["tasks"]>, options: Partial<DeployOptions> = {}) =>
   planDeploy(
     { target, root: path.dirname(import.meta.dirname), tasks, clients: cloud.clients, ...options },
     async () => {},

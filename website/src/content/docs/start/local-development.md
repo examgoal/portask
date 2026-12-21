@@ -1,14 +1,17 @@
 ---
 title: Local development
-description: Run tasks on your machine with portask dev, and look inside them with the dashboard.
+description: Run tasks and functions on your machine with portask dev, and look inside them with the dashboard.
 ---
 
 ```sh
 npx portask dev
 ```
 
-`portask dev` runs your tasks on this machine, with real time and real retries. It needs no AWS account. Runs are kept in
-`.portask/`, so they survive a restart.
+`portask dev` runs your tasks and functions on this machine, with real time and real retries. It needs no AWS account. Runs of
+tasks are kept in `.portask/`, so they survive a restart. Messages that wait in a topic or queue don't.
+
+It listens on two ports: `4400` for the dashboard, and `4401` for your [HTTP endpoints](/portask/functions/http/), if you have
+any. If a port is taken, it uses the next free one and prints it.
 
 ## The dashboard
 
@@ -18,12 +21,13 @@ Open `http://127.0.0.1:4400`. You can:
 - follow a run step by step, with attempts, errors, results and logs
 - answer an event that a run is waiting for
 - cancel a run
+- send a request to an endpoint, or a message to a topic or queue, and see each call with its logs and errors
 
-The server only listens on your own machine and refuses requests from other websites.
+Both servers only listen on your own machine. The dashboard refuses requests from other websites.
 
 ## Reloading
 
-Task files, and everything they import from your project or workspace, are reloaded when you save them. If a file doesn't
+Your files, and everything they import from your project or workspace, are reloaded when you save them. If a file doesn't
 build, the last working version keeps running and the dashboard shows the error. A change to `portask.config.ts` or `.env`
 needs a restart.
 
@@ -58,7 +62,7 @@ const client = createClient<typeof tasks>(devServer())
 
 ## Schedules
 
-Scheduled tasks start at their time while `portask dev` runs. Turn that off with `--no-schedules`. To test one, start it
+Scheduled tasks and functions start at their time while `portask dev` runs. Turn that off with `--no-schedules`. To test one, start it
 from the dashboard.
 
 ## Start fresh

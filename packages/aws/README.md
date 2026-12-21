@@ -1,13 +1,13 @@
 # @portask/aws
 
-Runs [portask](https://examgoal.github.io/portask/) tasks on AWS Lambda durable functions. It contains the Lambda runtime, the client and the
-deployer.
+Runs [portask](https://examgoal.github.io/portask/) functions and durable tasks on AWS Lambda, behind API Gateway, SNS, SQS and
+EventBridge. It contains the Lambda runtime, the client, the deployer and triggers for AWS events.
 
 ```sh
 npm install portask @portask/aws
 ```
 
-Trigger a deployed task from your app:
+Use what you deployed from your app:
 
 ```ts
 import { aws } from "@portask/aws"
@@ -16,6 +16,19 @@ import type * as tasks from "./tasks"
 
 const client = createClient<typeof tasks>(aws({ app: "shop", stage: "prod" }))
 await client.trigger("onboard-user", { userId: "u1" })
+```
+
+Start a function when something happens in AWS:
+
+```ts
+import { s3 } from "@portask/aws/events"
+import { fn } from "portask"
+
+export const onUpload = fn({
+  id: "on-upload",
+  on: s3({ bucket: "shop-photos", prefix: "uploads/" }),
+  run: async ({ key }, ctx) => ctx.log.info("New photo", { key }),
+})
 ```
 
 To deploy, use the `portask` command from [`@portask/cli`](https://www.npmjs.com/package/@portask/cli).

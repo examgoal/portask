@@ -1,5 +1,5 @@
 ---
-title: How it works
+title: How tasks work
 description: Tasks are replayed. What that means, and the few rules that follow from it.
 ---
 

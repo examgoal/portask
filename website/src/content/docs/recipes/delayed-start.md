@@ -2,7 +2,7 @@
 title: Do something later
 description: Send a reminder in three days, and drop it if it is no longer needed.
 sidebar:
-  order: 5
+  order: 6
 ---
 
 There is no "start later" option, because a task can simply sleep first:

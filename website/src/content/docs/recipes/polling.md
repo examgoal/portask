@@ -2,7 +2,7 @@
 title: Wait for another service
 description: Start a job elsewhere and check on it until it is done.
 sidebar:
-  order: 4
+  order: 5
 ---
 
 Some services tell you when a job is done only if you ask. Sleep between the questions, so nothing runs in the meantime:

@@ -4,7 +4,7 @@ description: Test week-long tasks in milliseconds, with a virtual clock and type
 ---
 
 `portask/testing` runs a task in memory with a virtual clock. Sleeps, retry delays and event timeouts pass instantly, and the
-task is replayed as it is in production. It works with any test framework.
+task is replayed as it is in production. It works with any test framework. [Functions](/portask/functions/testing/) are tested with the same runner.
 
 ```ts title="test/onboarding.test.ts"
 import { createTestRunner } from "portask/testing"

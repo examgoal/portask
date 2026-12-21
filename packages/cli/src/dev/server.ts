@@ -1,11 +1,11 @@
 import { readFile } from "node:fs/promises"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import path from "node:path"
-import { type AnyEvent, PortaskError } from "portask"
+import { type AnyEvent, type AnyFunction, PortaskError } from "portask"
 import { decode, type Json, parse, type SerializedError, serializeError } from "portask/adapter"
 import type { LocalRuntime, LocalStore } from "portask/local"
 
-const HOST = "127.0.0.1"
+export const HOST = "127.0.0.1"
 const MAX_BODY_BYTES = 2_000_000
 const RUNS_SHOWN = 200
 const TYPES: Record<string, string> = {
@@ -15,16 +15,40 @@ const TYPES: Record<string, string> = {
   ".svg": "image/svg+xml",
 }
 
+export interface ScheduleSummary {
+  cron: string
+  timezone: string
+  nextAt?: number
+}
+
 export interface TaskSummary {
   id: string
   takesInput: boolean
-  schedule?: { cron: string; timezone: string; nextAt?: number }
+  schedule?: ScheduleSummary
+}
+
+export interface FunctionSummary {
+  id: string
+  kind: AnyFunction["kind"]
+  takesInput: boolean
+  /** Of an `http` function. */
+  route?: string
+  /** The id of the topic that a subscriber listens to. */
+  topic?: string
+  /** The type of platform event that starts it, such as `s3`. */
+  event?: string
+  schedule?: ScheduleSummary
 }
 
 /** What the dashboard shows apart from a single run. */
 export interface Overview {
   app: string
   tasks: TaskSummary[]
+  functions: FunctionSummary[]
+  /** Ids of all topics. */
+  topics: string[]
+  /** Where the `http` functions are served. */
+  apiUrl?: string
   /** Set while the task files don't build. The last working version stays loaded. */
   loadError?: string
 }
@@ -40,8 +64,8 @@ export interface DevServerDeps {
 
 export interface DevHttpServer {
   url: string
-  /** Tells open dashboards that a run changed, or everything when there is no run id. */
-  notify(runId?: string): void
+  /** Tells open dashboards that a run or function changed, or everything when there is no id. */
+  notify(id?: string): void
   close(): Promise<void>
 }
 
@@ -107,6 +131,47 @@ export async function startServer(deps: DevServerDeps, port: number, strictPort:
         }
         return ok(response, await runtime.start({ taskId, payload, ...(idempotencyKey && { idempotencyKey }) }))
       }
+      case "GET /api/calls": {
+        const id = url.searchParams.get("function")
+        return ok(
+          response,
+          runtime.functions.calls.filter(({ functionId }) => !id || functionId === id),
+        )
+      }
+      case "POST /api/publish": {
+        const { topicId, message, check } = await readBody(request)
+        const schema = check && runtime.functions.topics.find(({ id }) => id === topicId)?.schema
+        if (schema) await parse(schema, decodeOptional(message), `message for topic "${topicId}"`)
+        return ok(response, await runtime.publish({ topicId, message: message ?? null }))
+      }
+      case "POST /api/send": {
+        const { queueId, message, delaySeconds, check } = await readBody(request)
+        const queue = runtime.functions.functions.find(({ id }) => id === queueId)
+        if (check && queue?.kind === "queue") {
+          await parse(queue.schema, decodeOptional(message), `message for queue "${queueId}"`)
+        }
+        return ok(response, await runtime.send({ queueId, message: message ?? null, delaySeconds }))
+      }
+      case "POST /api/call": {
+        const { functionId, payload } = await readBody(request)
+        return ok(response, await runtime.call({ functionId, payload }))
+      }
+      // Lets the dashboard try an endpoint without needing CORS on it.
+      case "POST /api/request": {
+        const { method, path: target, body } = await readBody(request)
+        const base = overview().apiUrl ?? `http://${HOST}`
+        const answer = await runtime.functions.fetch(
+          new Request(new URL(target, base), {
+            method,
+            ...(body !== undefined && { body, headers: { "content-type": "application/json" } }),
+          }),
+        )
+        return ok(response, {
+          status: answer.status,
+          type: answer.headers.get("content-type"),
+          body: await answer.text(),
+        })
+      }
       case "POST /api/cancel":
         return ok(response, await runtime.cancel((await readBody(request)).runId))
       case "POST /api/events/complete": {
@@ -130,8 +195,8 @@ export async function startServer(deps: DevServerDeps, port: number, strictPort:
   const address = await listen(server, port, strictPort)
   return {
     url: `http://${HOST}:${address}`,
-    notify(runId = "*") {
-      changed.add(runId)
+    notify(id = "*") {
+      changed.add(id)
       // Steps can finish in bursts, so changes are sent a few times a second at most.
       timer ??= setTimeout(() => {
         const message = `data: ${JSON.stringify([...changed])}\n\n`
@@ -205,7 +270,7 @@ function sendError(response: ServerResponse, error: unknown): void {
 }
 
 /** Listens on the port, or on the next free one if it is taken. */
-async function listen(server: Server, port: number, strict: boolean): Promise<number> {
+export async function listen(server: Server, port: number, strict: boolean): Promise<number> {
   for (let candidate = port; ; candidate++) {
     try {
       await new Promise<void>((resolve, reject) => {

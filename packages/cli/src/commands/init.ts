@@ -11,7 +11,8 @@ import { defineConfig } from "portask"
 export default defineConfig({
   app: "${app}",
   tasks: ["src/tasks/**/*.ts"],
-  // Names of environment variables that deployed tasks need.
+  functions: ["src/functions/**/*.ts"],
+  // Names of environment variables that your deployed code needs.
   env: [],
   platform: { aws: { memory: 512 } },
 })
@@ -33,9 +34,19 @@ export const hello = task({
 })
 `
 
+const functionFile = `import { http } from "portask"
+
+// Open to everyone once it is deployed.
+export const greet = http({
+  id: "greet",
+  route: "GET /hello/{name}",
+  run: async ({ params }) => ({ greeting: \`Hello, \${params.name}!\` }),
+})
+`
+
 export const init = command({
   usage: "init [app-name]",
-  summary: "Add a config file and a first task to this folder",
+  summary: "Add a config file, a first task and a first function to this folder",
   maxArgs: 1,
   flags: {},
   async run([name]) {
@@ -51,6 +62,7 @@ export const init = command({
     }
     await create(root, "portask.config.ts", configFile(app))
     await create(root, "src/tasks/hello.ts", taskFile)
+    await create(root, "src/functions/greet.ts", functionFile)
 
     const manager = await packageManager(root)
     const install = manager === "npm" ? "npm install" : `${manager} add`

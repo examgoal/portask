@@ -1,6 +1,6 @@
 ---
 name: portask-tasks
-description: Write, change, trigger and test durable background tasks with portask, a TypeScript library. Use when code imports "portask" or "portask/testing", when a project has a portask.config.ts, or when the user wants a background job, a scheduled job, a workflow with waits or approvals, or retries in such a project. Covers the replay rules that ordinary TypeScript habits break.
+description: Write, change, trigger and test durable background tasks with portask, a TypeScript library. Use when code imports "portask" or "portask/testing", when a project has a portask.config.ts, or when the user wants a background job, a scheduled job, a workflow with waits or approvals, or retries in such a project. Covers the replay rules that ordinary TypeScript habits break. For HTTP endpoints, queues, topics and other functions without steps, use portask-functions.
 license: MIT
 ---
 
@@ -9,6 +9,9 @@ license: MIT
 A portask task is a TypeScript function that can sleep for days and survive crashes. It works by **replay**: each time a run
 resumes, the function runs again from the top, and every `ctx` call that has already finished returns its recorded result.
 Most mistakes come from forgetting this.
+
+Short work that can simply start again from the beginning doesn't need a task. Make it a function, as the `portask-functions`
+skill describes.
 
 ## Look first
 
@@ -111,6 +114,7 @@ invalid.
 | do the same for many items          | `ctx.map(name, items, (item, ctx) => …, { concurrency: 10 })`  |
 | run on a schedule                   | `schedule: { cron: "0 9 * * 1-5", timezone: "Europe/Berlin" }` |
 | start later                         | a task that begins with `ctx.sleep`                            |
+| tell subscribers, or fill a queue   | `ctx.publish(topic, message)`, `ctx.send(queue, message)`. Not inside a step |
 | log                                 | `ctx.log.info(message, data)`                                  |
 
 Retries: 3 attempts by default, starting 1 second apart and doubling. Set `retry: { maxAttempts, initialDelay }` on the task

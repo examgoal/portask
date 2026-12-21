@@ -27,6 +27,17 @@ export class FakeAws {
   /** Retention in days by log group. `undefined` means forever. */
   logGroups = new Map<string, number | undefined>()
   writes: string[] = []
+  /** Lets AWS services call a function: the source ARNs by function. */
+  permissions = new Map<string, Map<string, string>>()
+  mappings = new Map<string, Record<string, any>>()
+  topics = new Map<string, Record<string, string>>()
+  subscriptions = new Map<string, { TopicArn: string; Protocol: string; Endpoint: string }>()
+  queues = new Map<string, { attributes: Record<string, string>; tags: Record<string, string> }>()
+  rules = new Map<string, Record<string, any>>()
+  apis = new Map<string, { api: Record<string, any>; stage: boolean; routes: any[]; integrations: any[] }>()
+  /** Names of commands that this user may not send. */
+  denied = new Set<string>()
+  #ids = 0
   /** How many times to claim that a new role can't be assumed yet. */
   roleDelay = 0
 
@@ -37,6 +48,10 @@ export class FakeAws {
     iam: this.#client(),
     scheduler: this.#client(),
     sts: this.#client(),
+    api: this.#client(),
+    sns: this.#client(),
+    sqs: this.#client(),
+    events: this.#client(),
   } as unknown as Clients
 
   #client() {
@@ -45,6 +60,7 @@ export class FakeAws {
         const name = command.constructor.name.replace(/Command$/, "") as keyof typeof this.handlers
         if (!/^(Get|List)/.test(name)) this.writes.push(name)
         const handler = this.handlers[name]
+        if (this.denied.has(name)) fail("AccessDeniedException")
         if (!handler) throw new Error(`FakeAws has no ${name}`)
         return structuredClone(handler(command.input))
       },
@@ -53,6 +69,9 @@ export class FakeAws {
 
   #function = (name: string) => this.functions.get(name) ?? fail("ResourceNotFoundException")
   #role = (name: string) => this.roles.get(name) ?? fail("NoSuchEntityException")
+  #api = (id: string) => this.apis.get(id) ?? fail("NotFoundException")
+  #queue = (url: string) => this.queues.get(url.split("/").at(-1)!) ?? fail("QueueDoesNotExist")
+  #id = (prefix: string) => `${prefix}${++this.#ids}`
   #group = (name: string) => this.groups.get(name) ?? fail("ResourceNotFoundException")
 
   handlers: Record<string, (input: any) => any> = {
@@ -186,5 +205,153 @@ export class FakeAws {
     UpdateSchedule: (input) => void this.#group(input.GroupName)!.set(input.Name, input),
     DeleteSchedule: ({ GroupName, Name }) => void this.#group(GroupName)!.delete(Name),
     DeleteScheduleGroup: ({ Name }) => void this.groups.delete(Name),
+
+    // Lambda knows a permission by its id, and refuses to add the same one twice.
+    AddPermission: ({ FunctionName, Qualifier, StatementId, Principal, SourceArn }) => {
+      if (Qualifier !== "live" || !this.#function(FunctionName)!.alias) fail("ResourceNotFoundException")
+      const statements = this.permissions.get(FunctionName) ?? new Map()
+      if (statements.has(StatementId)) fail("ResourceConflictException")
+      this.permissions.set(FunctionName, statements.set(StatementId, `${Principal} ${SourceArn}`))
+    },
+    RemovePermission: ({ FunctionName, StatementId }) => {
+      this.#function(FunctionName)
+      if (!this.permissions.get(FunctionName)?.delete(StatementId)) fail("ResourceNotFoundException")
+    },
+    ListEventSourceMappings: () => ({ EventSourceMappings: [...this.mappings.values()] }),
+    CreateEventSourceMapping: ({ FunctionName, ...rest }) => {
+      const queue = this.queues.get(rest.EventSourceArn.split(":").at(-1))
+      if (!queue && rest.EventSourceArn.includes("shop_")) fail("InvalidParameterValueException", "No such queue")
+      const UUID = this.#id("mapping-")
+      this.mappings.set(UUID, { UUID, FunctionArn: FunctionName, State: "Enabled", ...rest })
+    },
+    UpdateEventSourceMapping: ({ UUID, FunctionName, ...rest }) => void Object.assign(this.mappings.get(UUID)!, rest),
+    DeleteEventSourceMapping: ({ UUID }) => void this.mappings.delete(UUID),
+
+    ListTopics: ({ NextToken }) => {
+      const index = Number(NextToken ?? 0)
+      const all = [...this.topics.keys()]
+      return {
+        Topics: all.slice(index, index + 1).map((TopicArn) => ({ TopicArn })),
+        ...(index + 1 < all.length && { NextToken: String(index + 1) }),
+      }
+    },
+    // SNS and EventBridge spell the ARN differently.
+    ListTagsForResource: ({ ResourceArn, ResourceARN }) => {
+      const tags = ResourceArn ? this.topics.get(ResourceArn) : this.rules.get(ResourceARN)?.tags
+      return { Tags: Object.entries(tags ?? fail("ResourceNotFoundException")).map(([Key, Value]) => ({ Key, Value })) }
+    },
+    CreateTopic: ({ Name, Tags }) => {
+      const tags = Object.fromEntries(Tags.map(({ Key, Value }: any) => [Key, Value]))
+      this.topics.set(`arn:aws:sns:${REGION}:${ACCOUNT}:${Name}`, tags)
+    },
+    DeleteTopic: ({ TopicArn }) => void this.topics.delete(TopicArn),
+    ListSubscriptions: () => ({
+      Subscriptions: [...this.subscriptions].map(([SubscriptionArn, rest]) => ({ SubscriptionArn, ...rest })),
+    }),
+    Subscribe: (input) => {
+      // SNS tests the permission when a function is subscribed.
+      const name = input.Endpoint.split(":")[6]
+      if (![...(this.permissions.get(name)?.values() ?? [])].includes(`sns.amazonaws.com ${input.TopicArn}`)) {
+        fail("InvalidParameterException", "Endpoint is not reachable")
+      }
+      this.subscriptions.set(this.#id("subscription-"), input)
+    },
+    Unsubscribe: ({ SubscriptionArn }) => void this.subscriptions.delete(SubscriptionArn),
+
+    ListQueues: ({ QueueNamePrefix }) => ({
+      QueueUrls: [...this.queues.keys()]
+        .filter((name) => name.startsWith(QueueNamePrefix))
+        .map((name) => `https://sqs.${REGION}.amazonaws.com/${ACCOUNT}/${name}`),
+    }),
+    GetQueueAttributes: ({ QueueUrl }) => ({ Attributes: this.#queue(QueueUrl)!.attributes }),
+    ListQueueTags: ({ QueueUrl }) => ({ Tags: this.#queue(QueueUrl)!.tags }),
+    CreateQueue: ({ QueueName, Attributes, tags }) => {
+      // SQS checks that the dead letter queue exists, and writes the policy in its own words.
+      this.queues.set(QueueName, { attributes: this.#redrive(Attributes), tags })
+    },
+    SetQueueAttributes: ({ QueueUrl, Attributes }) =>
+      void Object.assign(this.#queue(QueueUrl)!.attributes, this.#redrive(Attributes)),
+    DeleteQueue: ({ QueueUrl }) => void this.queues.delete(QueueUrl.split("/").at(-1)),
+
+    ListEventBuses: () => ({ EventBuses: [{ Name: "default" }, { Name: "orders" }] }),
+    ListRules: ({ EventBusName, NamePrefix }) => ({
+      Rules: [...this.rules.values()].filter(
+        (rule) => rule.EventBusName === EventBusName && rule.Name.startsWith(NamePrefix),
+      ),
+    }),
+    ListTargetsByRule: ({ Rule, EventBusName }) => ({
+      Targets: this.rules.get(this.#ruleArn(Rule, EventBusName))!.targets,
+    }),
+    PutRule: ({ Tags, ...rule }) => {
+      const Arn = this.#ruleArn(rule.Name, rule.EventBusName)
+      const existing = this.rules.get(Arn)
+      const tags = existing?.tags ?? Object.fromEntries((Tags ?? []).map(({ Key, Value }: any) => [Key, Value]))
+      this.rules.set(Arn, { targets: [], ...existing, ...rule, Arn, tags })
+    },
+    PutTargets: ({ Rule, EventBusName, Targets }) => {
+      this.rules.get(this.#ruleArn(Rule, EventBusName))!.targets = Targets
+      return { FailedEntryCount: 0, FailedEntries: [] }
+    },
+    RemoveTargets: ({ Rule, EventBusName }) => {
+      this.rules.get(this.#ruleArn(Rule, EventBusName))!.targets = []
+      return {}
+    },
+    DeleteRule: ({ Name, EventBusName }) => {
+      const arn = this.#ruleArn(Name, EventBusName)
+      if (this.rules.get(arn)!.targets.length > 0) fail("ValidationException", "Rule can't be deleted: it has targets")
+      this.rules.delete(arn)
+    },
+
+    GetApis: () => ({ Items: [...this.apis.values()].map(({ api }) => api) }),
+    CreateApi: (input) => {
+      const ApiId = this.#id("api")
+      const api = { ...input, ApiId, ApiEndpoint: `https://${ApiId}.execute-api.${REGION}.amazonaws.com` }
+      this.apis.set(ApiId, { api, stage: false, routes: [], integrations: [] })
+      return api
+    },
+    UpdateApi: ({ ApiId, ...rest }) => void Object.assign(this.#api(ApiId)!.api, rest),
+    DeleteCorsConfiguration: ({ ApiId }) => void delete this.#api(ApiId)!.api.CorsConfiguration,
+    DeleteApi: ({ ApiId }) => void this.apis.delete(ApiId),
+    GetStage: ({ ApiId }) => (this.#api(ApiId)!.stage ? {} : fail("NotFoundException")),
+    CreateStage: ({ ApiId }) => void (this.#api(ApiId)!.stage = true),
+    GetRoutes: ({ ApiId }) => ({ Items: this.#api(ApiId)!.routes }),
+    GetIntegrations: ({ ApiId }) => ({ Items: this.#api(ApiId)!.integrations }),
+    CreateIntegration: ({ ApiId, ...rest }) => {
+      const integration = { ...rest, IntegrationId: this.#id("integration") }
+      this.#api(ApiId)!.integrations.push(integration)
+      return integration
+    },
+    DeleteIntegration: ({ ApiId, IntegrationId }) => {
+      const api = this.#api(ApiId)!
+      if (api.routes.some(({ Target }) => Target === `integrations/${IntegrationId}`)) fail("ConflictException")
+      api.integrations = api.integrations.filter((item) => item.IntegrationId !== IntegrationId)
+    },
+    CreateRoute: ({ ApiId, ...rest }) => {
+      const { routes } = this.#api(ApiId)!
+      if (routes.some(({ RouteKey }) => RouteKey === rest.RouteKey)) fail("ConflictException")
+      routes.push({ ...rest, RouteId: this.#id("route") })
+    },
+    UpdateRoute: ({ ApiId, RouteId, ...rest }) =>
+      void Object.assign(
+        this.#api(ApiId)!.routes.find((route) => route.RouteId === RouteId),
+        rest,
+      ),
+    DeleteRoute: ({ ApiId, RouteId }) => {
+      const api = this.#api(ApiId)!
+      api.routes = api.routes.filter((route) => route.RouteId !== RouteId)
+    },
+  }
+
+  #ruleArn = (name: string, bus: string) =>
+    `arn:aws:events:${REGION}:${ACCOUNT}:rule/${bus === "default" ? "" : `${bus}/`}${name}`
+
+  #redrive({ RedrivePolicy, ...rest }: Record<string, string>): Record<string, string> {
+    if (!RedrivePolicy) return rest
+    const { deadLetterTargetArn, maxReceiveCount } = JSON.parse(RedrivePolicy)
+    if (!this.queues.has(deadLetterTargetArn.split(":").at(-1))) fail("InvalidParameterValue", "No dead letter queue")
+    return {
+      ...rest,
+      RedrivePolicy: `{"maxReceiveCount":"${maxReceiveCount}","deadLetterTargetArn":"${deadLetterTargetArn}"}`,
+    }
   }
 }

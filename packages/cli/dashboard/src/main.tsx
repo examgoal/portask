@@ -1,8 +1,9 @@
 import { render } from "preact"
 import { useCallback, useEffect, useState } from "preact/hooks"
-import { api, type Overview, type RunDetail, type RunListItem, type TaskSummary } from "./api.ts"
+import { api, type Overview, type RunDetail, type RunListItem, type ScheduleSummary, type TaskSummary } from "./api.ts"
 import { ago, duration } from "./format.ts"
-import { readRoute, routeTo } from "./route.ts"
+import { FunctionView, TopicView } from "./function.tsx"
+import { readRoute, routeTo, routeToFunction, routeToTopic } from "./route.ts"
 import { RunView } from "./run.tsx"
 import "./style.css"
 import { JsonForm, Mark, stateOf } from "./parts.tsx"
@@ -15,6 +16,7 @@ function App() {
   const [missing, setMissing] = useState(false)
   const [connected, setConnected] = useState(true)
   const [now, setNow] = useState(Date.now)
+  const [calls, setCalls] = useState(0)
 
   useEffect(() => {
     const update = () => setRoute(readRoute())
@@ -56,13 +58,17 @@ function App() {
     changes.onmessage = ({ data }) => {
       const ids = JSON.parse(data) as string[]
       if (ids.includes("*")) return refreshAll()
+      if (route.function && ids.includes(route.function)) setCalls((count) => count + 1)
       loadRuns().catch(() => {})
       if (route.run && ids.includes(route.run)) loadDetail()
     }
     return () => changes.close()
-  }, [loadRuns, loadDetail, route.run])
+  }, [loadRuns, loadDetail, route.run, route.function])
 
   const task = overview?.tasks.find(({ id }) => id === route.task)
+  const fn = overview?.functions.find(({ id }) => id === route.function)
+  const showsRuns = !route.function && !route.topic
+  const current = (selected: boolean) => (selected ? "page" : undefined)
 
   return (
     <div class={route.run ? "app has-run" : "app"}>
@@ -83,46 +89,77 @@ function App() {
         </div>
       )}
 
-      <nav class="tasks" aria-label="Tasks">
-        <a href={routeTo()} aria-current={route.task ? undefined : "page"}>
+      <nav class="tasks" aria-label="Tasks and functions">
+        <a href={routeTo()} aria-current={current(showsRuns && !route.task)}>
           All runs
         </a>
-        <h2>Tasks</h2>
+        {!!overview?.tasks.length && <h2>Tasks</h2>}
         {overview?.tasks.map((item) => (
-          <a key={item.id} href={routeTo(item.id)} aria-current={item.id === route.task ? "page" : undefined}>
+          <a key={item.id} href={routeTo(item.id)} aria-current={current(item.id === route.task)}>
             <span class="mono">{item.id}</span>
             {item.schedule && <Schedule schedule={item.schedule} now={now} />}
           </a>
         ))}
+        {!!overview?.functions.length && <h2>Functions</h2>}
+        {overview?.functions.map((item) => (
+          <a key={item.id} href={routeToFunction(item.id)} aria-current={current(item.id === route.function)}>
+            <span class="mono">{item.id}</span>
+            {item.schedule ? (
+              <Schedule schedule={item.schedule} now={now} />
+            ) : (
+              <span class="muted schedule">{item.route ?? item.topic ?? item.event ?? item.kind}</span>
+            )}
+          </a>
+        ))}
+        {!!overview?.topics.length && <h2>Topics</h2>}
+        {overview?.topics.map((id) => (
+          <a key={id} href={routeToTopic(id)} aria-current={current(id === route.topic)}>
+            <span class="mono">{id}</span>
+          </a>
+        ))}
       </nav>
 
-      <main class="runs">
-        <RunsHeader task={task} title={route.task ?? "All runs"} />
-        {runs?.length === 0 && (
-          <p class="empty">
-            No runs yet.{" "}
-            {task
-              ? "Start one above, or trigger it from your code."
-              : "Pick a task to start one, or trigger it from your code."}
-          </p>
-        )}
-        <ul>
-          {runs?.map((run) => (
-            <li key={run.id}>
-              <a href={routeTo(route.task, run.id)} aria-current={run.id === route.run ? "true" : undefined}>
-                <Mark state={stateOf(run)} />
-                <span class="mono name">{run.taskId}</span>
-                <span class="muted time">{duration((run.endedAt ?? now) - run.startedAt)}</span>
-                <span class="muted detail">
-                  {ago(run.startedAt, now)}
-                  {run.trigger === "schedule" && " by schedule"}
-                  {run.trigger === "task" && " by another task"}
-                </span>
-              </a>
-            </li>
-          ))}
-        </ul>
-      </main>
+      {!showsRuns && (
+        <main class="runs function">
+          {fn && <FunctionView fn={fn} apiUrl={overview?.apiUrl} version={calls} now={now} />}
+          {route.topic && overview?.topics.includes(route.topic) && (
+            <TopicView id={route.topic} functions={overview.functions} />
+          )}
+          {overview && !fn && !overview.topics.includes(route.topic ?? "") && (
+            <p class="empty">Your project no longer has this. Pick something else on the left.</p>
+          )}
+        </main>
+      )}
+
+      {showsRuns && (
+        <main class="runs">
+          <RunsHeader task={task} title={route.task ?? "All runs"} />
+          {runs?.length === 0 && (
+            <p class="empty">
+              No runs yet.{" "}
+              {task
+                ? "Start one above, or trigger it from your code."
+                : "Pick a task to start one, or trigger it from your code."}
+            </p>
+          )}
+          <ul>
+            {runs?.map((run) => (
+              <li key={run.id}>
+                <a href={routeTo(route.task, run.id)} aria-current={run.id === route.run ? "true" : undefined}>
+                  <Mark state={stateOf(run)} />
+                  <span class="mono name">{run.taskId}</span>
+                  <span class="muted time">{duration((run.endedAt ?? now) - run.startedAt)}</span>
+                  <span class="muted detail">
+                    {ago(run.startedAt, now)}
+                    {run.trigger === "schedule" && " by schedule"}
+                    {run.trigger === "task" && " by another task"}
+                  </span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </main>
+      )}
 
       {route.run && (
         <section class="run" aria-label="Run">
@@ -137,7 +174,7 @@ function App() {
   )
 }
 
-function Schedule({ schedule, now }: { schedule: NonNullable<TaskSummary["schedule"]>; now: number }) {
+function Schedule({ schedule, now }: { schedule: ScheduleSummary; now: number }) {
   return (
     <span class="muted schedule" title={`${schedule.cron} (${schedule.timezone})`}>
       {schedule.nextAt ? `next in ${duration(Math.max(0, schedule.nextAt - now))}` : schedule.cron}

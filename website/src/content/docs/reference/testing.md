@@ -17,6 +17,11 @@ const t = createTestRunner({ now: new Date("2027-01-01T00:00:00Z") })
 | `mockStep(name, fn)`                    | Replaces the function of every step with this name. If `fn` throws, the attempt fails  |
 | `mockTask(task, fn)`                    | Replaces a task that is called or started. `fn` gets the validated input               |
 | `onEvent(event, fn)`                    | Answers each wait for the event with what `fn` returns. Without it, the wait times out |
+| `request(fn, { params, query, body, headers })` | Sends a request to an [`http` function](/portask/functions/testing/). Resolves with the `Response` |
+| `deliver(fn, message, { attempt? })`    | Delivers one message to a subscriber or queue. Resolves with `{ status, error?, retryInMs? }` |
+| `call(fn, input)`                       | Calls an `fn` and resolves with its result                                             |
+
+`outbox` has what was sent out: `{ started, published, sent }`.
 
 The mocks return the runner, so you can chain them, and they stay for later runs of the same runner.
 

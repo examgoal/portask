@@ -22,7 +22,10 @@ export const destroy = command({
       return print(`Nothing is deployed for ${config.app}/${stage} in ${plan.location.region}`)
     printPlan(plan)
     if (dryRun) return print(dim("\nDry run: nothing was changed"))
-    if (!yes && !(await confirm("\nDelete all of this? Unfinished runs stop and their history is lost."))) {
+    if (
+      !yes &&
+      !(await confirm("\nDelete all of this? Unfinished runs stop. Their history and all waiting messages are lost."))
+    ) {
       print("Nothing was changed")
       return 1
     }

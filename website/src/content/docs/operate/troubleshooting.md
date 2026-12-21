@@ -41,6 +41,33 @@ Sleeps and event timeouts count too. The default is 30 days. Set [`maxDuration`]
 The token was used before, the wait timed out, or the run has ended. [Handle it](/portask/write/waiting/#handle-a-late-or-repeated-answer)
 where you complete events.
 
+## In a function
+
+### An endpoint answers `500` and says nothing else
+
+The function threw. Its log has the error: `aws logs tail /aws/lambda/<app>_<stage>_<id> --since 10m`. If there is no line, the
+function ran out of time or memory, or its response is over 6 MB.
+
+### `{"message":"Not Found"}`
+
+No route matches. Check the method and the path, which has no slash at the end. A `404` with an `error` object comes from your own
+code.
+
+### The browser blocks a request because of CORS
+
+Add the page's origin to [`http.cors`](/portask/functions/http/#call-it-from-a-web-page) and deploy. The origin has a scheme and no
+path, such as `https://shop.example`.
+
+### Uploads to S3 don't start the function
+
+The bucket has to [send its events to EventBridge](/portask/functions/events/#files-in-s3). Also check that the key matches the
+`prefix` and `suffix`.
+
+### A message is handled twice
+
+Queues and topics deliver at least once. If it happens often, the function takes longer than its `timeout`. Look for
+`Task timed out` in the log.
+
 ## In your editor
 
 ### Argument of type 'string' is not assignable to parameter of type 'AnyTask'
@@ -63,6 +90,11 @@ Pass `--region`, or set `AWS_REGION`.
 
 "… was not made by portask" means that a function or role with that name exists and doesn't carry portask's tags. Rename
 your app or choose another stage.
+
+### A function is durable, or not durable
+
+You turned a task into a function or the other way round, under the same ID. AWS can't change that. Use another ID, or delete the
+Lambda function first.
 
 ### AWS is still deleting the Lambda function
 

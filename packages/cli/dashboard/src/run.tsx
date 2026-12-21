@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks"
-import { api, type LogLine, type RunDetail, type SerializedError } from "./api.ts"
+import { api, type RunDetail } from "./api.ts"
 import { clock, duration, type OperationNode, pretty, toTree } from "./format.ts"
-import { JsonForm, Mark, stateOf } from "./parts.tsx"
+import { ErrorBox, JsonForm, Logs, Mark, stateOf, Value } from "./parts.tsx"
 import { routeTo } from "./route.ts"
 
 const TYPE_LABELS: Record<OperationNode["type"], string> = {
@@ -216,54 +216,5 @@ function CompleteEvent({ token, eventId }: { token: string; eventId: string }) {
       onSubmit={(payload) => api.completeEvent(token, payload)}
       onCancel={() => setOpen(false)}
     />
-  )
-}
-
-function ErrorBox({ error }: { error: SerializedError }) {
-  return (
-    <div class="error">
-      <strong>{error.name}</strong>
-      <p>{error.message}</p>
-      {error.cause && (
-        <>
-          <span class="muted">Caused by</span>
-          <ErrorBox error={error.cause} />
-        </>
-      )}
-      {!error.cause && error.stack && (
-        <details>
-          <summary>Stack trace</summary>
-          <pre>{error.stack}</pre>
-        </details>
-      )}
-    </div>
-  )
-}
-
-function Value({ title, text }: { title: string; text: string }) {
-  return (
-    <>
-      <h2>{title}</h2>
-      <pre>{text}</pre>
-    </>
-  )
-}
-
-function Logs({ logs }: { logs: LogLine[] }) {
-  return (
-    <>
-      <h2>Logs</h2>
-      <ol class="logs mono">
-        {logs.map((line, index) => (
-          <li key={index} class={line.level}>
-            <time dateTime={new Date(line.at).toISOString()}>{new Date(line.at).toLocaleTimeString()}</time>
-            <span class="level">{line.level}</span>
-            <span>
-              {line.message} {line.data && <span class="muted">{JSON.stringify(line.data)}</span>}
-            </span>
-          </li>
-        ))}
-      </ol>
-    </>
   )
 }

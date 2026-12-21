@@ -5,12 +5,24 @@ import { createRequire } from "node:module"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { build, type Plugin } from "esbuild"
-import { type AnyEvent, type AnyTask, isEvent, isTask, type PortaskConfig } from "portask"
+import {
+  type AnyEvent,
+  type AnyFunction,
+  type AnyTask,
+  type AnyTopic,
+  isEvent,
+  isFunction,
+  isTask,
+  isTopic,
+  type PortaskConfig,
+} from "portask"
+import { checkRoutes } from "portask/adapter"
 import { UserError } from "./errors.ts"
 
 export const WORK_DIR = ".portask"
 const CONFIG_NAMES = ["ts", "mts", "js", "mjs"].map((extension) => `portask.config.${extension}`)
 const DEFAULT_TASKS = ["src/tasks/**/*.ts"]
+const DEFAULT_FUNCTIONS = ["src/functions/**/*.ts"]
 
 export interface Project {
   root: string
@@ -19,15 +31,23 @@ export interface Project {
   config: PortaskConfig
 }
 
-export interface FoundTask {
-  task: AnyTask
+interface Found {
   /** Absolute path of the file that exports it. */
   file: string
   exportName: string
 }
+export interface FoundTask extends Found {
+  task: AnyTask
+}
+export interface FoundFunction extends Found {
+  fn: AnyFunction
+}
 
-export interface LoadedTasks {
+export interface Definitions {
   tasks: FoundTask[]
+  functions: FoundFunction[]
+  /** Exported topics, and those that only a subscriber uses. */
+  topics: AnyTopic[]
   events: AnyEvent[]
   /** Absolute paths of every file that was bundled. */
   sources: string[]
@@ -56,35 +76,59 @@ export async function loadProject(cwd = process.cwd()): Promise<Project> {
   return { root, file, config }
 }
 
-/** Imports every task file and collects the tasks and events it exports. */
-export async function loadTasks({ root, config }: Project): Promise<LoadedTasks> {
-  const patterns = config.tasks ?? DEFAULT_TASKS
+/** Imports the project's task and function files and collects what they export. */
+export async function loadDefinitions({ root, config }: Project): Promise<Definitions> {
+  const patterns = [...new Set([...(config.tasks ?? DEFAULT_TASKS), ...(config.functions ?? DEFAULT_FUNCTIONS)])]
   const files = globSync(patterns, { cwd: root, exclude: (name) => name === "node_modules" || name === WORK_DIR })
     .filter((file) => !/\.(test|spec|d)\.[cm]?ts$/.test(file))
     .map((file) => path.join(root, file))
     .sort()
-  if (files.length === 0) throw new UserError(`No task files match ${patterns.join(", ")} in ${root}`)
+  if (files.length === 0) throw new UserError(`No files match ${patterns.join(", ")} in ${root}`)
 
-  const tasks = new Map<string, FoundTask>()
+  const tasks: FoundTask[] = []
+  const functions: FoundFunction[] = []
+  const topics = new Map<string, AnyTopic>()
   const events = new Map<string, AnyEvent>()
+  const byId = new Map<string, { value: unknown; what: string; file: string }>()
+  /** Whether the value is new. It can be exported from several files, but two can't share an id. */
+  const claim = (value: { id: string }, what: string, file: string): boolean => {
+    const other = byId.get(value.id)
+    if (!other) byId.set(value.id, { value, what, file })
+    if (!other || other.value === value) return !other
+    const [a, b] = [other.file, file].map((name) => path.relative(root, name))
+    throw new UserError(
+      other.what === what
+        ? `Two ${what}s have the id "${value.id}": one in ${a} and one in ${b}`
+        : `The id "${value.id}" is taken twice: by a ${other.what} in ${a} and by a ${what} in ${b}`,
+    )
+  }
+  const addTopic = (topic: AnyTopic, file: string) => claim(topic, "topic", file) && topics.set(topic.id, topic)
+
   const { modules, sources } = await importFiles(root, files, "tasks")
   for (const [index, module] of modules.entries()) {
     const file = files[index]!
     for (const [exportName, value] of Object.entries(module)) {
       if (isEvent(value)) events.set(value.id, value)
-      if (!isTask(value)) continue
-      const other = tasks.get(value.id)
-      // The same task can be exported from several files. Two different ones can't share an id.
-      if (other && other.task !== value) {
-        const [a, b] = [other.file, file].map((name) => path.relative(root, name))
-        throw new UserError(`Two tasks have the id "${value.id}": one in ${a} and one in ${b}`)
+      if (isTopic(value)) addTopic(value, file)
+      if (isTask(value) && claim(value, "task", file)) tasks.push({ task: value, file, exportName })
+      if (isFunction(value) && claim(value, "function", file)) {
+        functions.push({ fn: value, file, exportName })
+        if (value.kind === "subscriber") addTopic(value.topic, file)
       }
-      if (!other) tasks.set(value.id, { task: value, file, exportName })
     }
   }
-  if (tasks.size === 0) throw new UserError(`No tasks are exported from ${patterns.join(", ")}`)
+  if (tasks.length + functions.length === 0) {
+    throw new UserError(`No tasks or functions are exported from ${patterns.join(", ")}`)
+  }
+  try {
+    checkRoutes(functions.flatMap(({ fn }) => (fn.kind === "http" ? [fn] : [])))
+  } catch (error) {
+    throw new UserError((error as Error).message)
+  }
   return {
-    tasks: [...tasks.values()].sort((a, b) => a.task.id.localeCompare(b.task.id)),
+    tasks: tasks.sort((a, b) => a.task.id.localeCompare(b.task.id)),
+    functions: functions.sort((a, b) => a.fn.id.localeCompare(b.fn.id)),
+    topics: [...topics.values()].sort((a, b) => a.id.localeCompare(b.id)),
     events: [...events.values()],
     sources,
   }

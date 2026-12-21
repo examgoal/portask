@@ -1,36 +1,82 @@
 import { inspect } from "node:util"
-import { createClient, type Run, type RunHandle } from "portask"
+import {
+  type AnyFn,
+  type AnyQueue,
+  type AnyTask,
+  type AnyTopic,
+  type Client,
+  createClient,
+  type Run,
+  type RunHandle,
+} from "portask"
 import { encode, serializeError } from "portask/adapter"
 import { UserError } from "../errors.ts"
-import { loadProject, loadTasks } from "../project.ts"
+import { loadDefinitions, loadProject } from "../project.ts"
 import { dim, green, print, red } from "../ui.ts"
 import { command, jsonFlag, targetFlags } from "./command.ts"
 import { connect } from "./connect.ts"
 
 export const trigger = command({
-  usage: "trigger <task> [input]",
-  summary: "Start a task. The input is JSON",
+  usage: "trigger <id> [input]",
+  summary: "Start a task, call a function, or send a message to a queue or topic. The input is JSON",
   maxArgs: 2,
   flags: {
     ...targetFlags,
-    key: { type: "string", value: "text", about: "Idempotency key: the same key never starts a second run" },
-    wait: { type: "boolean", about: "Wait for the run to finish and print its output" },
+    key: { type: "string", value: "text", about: "For a task. The same key never starts a second run" },
+    wait: { type: "boolean", about: "For a task. Wait for the run to finish and print its output" },
+    delay: { type: "string", value: "time", about: "For a queue. Hold the message back, for example 30s" },
     ...jsonFlag,
   },
   async run([id, json], values) {
-    if (id === undefined) throw new UserError("Which task? Usage: portask trigger <task> [input]")
+    if (id === undefined) throw new UserError("Trigger what? Usage: portask trigger <id> [input]")
     const project = await loadProject()
-    const { tasks } = await loadTasks(project)
-    const found = tasks.find(({ task }) => task.id === id)
-    if (!found) {
-      throw new UserError(`There is no task "${id}". This project has: ${tasks.map(({ task }) => task.id).join(", ")}`)
-    }
+    const { tasks, functions, topics } = await loadDefinitions(project)
     const input = json === undefined ? undefined : parseJson(json)
-    const client = createClient(await connect(project, values))
-    const options = values.key === undefined ? {} : { idempotencyKey: values.key }
-    // The task's input type isn't known here. The client checks the value against its schema.
-    const start = client.trigger as (...args: unknown[]) => Promise<RunHandle>
-    const run = await start(found.task, input, options)
+    const connected = async () => createClient(await connect(project, values)) as unknown as LooseClient
+    const only = (kind: string, ...names: ("key" | "wait" | "delay")[]) => {
+      const wrong = (["key", "wait", "delay"] as const).find((name) => values[name] && !names.includes(name))
+      if (wrong) throw new UserError(`--${wrong} doesn't apply to "${id}", which is a ${kind}`)
+    }
+
+    const topic = topics.find((topic) => topic.id === id)
+    const fn = functions.find(({ fn }) => fn.id === id)?.fn
+    if (topic) {
+      only("topic")
+      await (await connected()).publish(topic, input)
+      print(values.json ? "{}" : `Published to ${id}`)
+      return
+    }
+    switch (fn?.kind) {
+      case "http":
+        throw new UserError(`"${id}" answers requests to ${fn.route}. Call its address instead, for example with curl.`)
+      case "subscriber":
+        throw new UserError(`"${id}" gets the messages of a topic. Run "portask trigger ${fn.topic.id}" instead.`)
+      case "queue":
+        only("queue", "delay")
+        await (await connected()).send(fn, input, values.delay === undefined ? {} : { delay: values.delay })
+        print(values.json ? "{}" : `Sent to ${id}`)
+        return
+      case "fn": {
+        only("function")
+        const output = await (await connected()).call(fn, input)
+        if (values.json) print(JSON.stringify({ output: output === undefined ? null : encode(output) }, null, 2))
+        else if (output !== undefined) print(inspect(output, { depth: null }))
+        return
+      }
+    }
+
+    const task = tasks.find(({ task }) => task.id === id)?.task
+    if (!task) {
+      const known = [
+        ...tasks.map(({ task }) => task.id),
+        ...functions.map(({ fn }) => fn.id),
+        ...topics.map(({ id }) => id),
+      ]
+      throw new UserError(`There is no "${id}" in this project. It has: ${known.join(", ")}`)
+    }
+    only("task", "key", "wait")
+    const client = await connected()
+    const run = await client.trigger(task, input, values.key === undefined ? {} : { idempotencyKey: values.key })
     if (!values.json) print(`Started ${run.id}`)
     else if (!values.wait) print(JSON.stringify(run, null, 2))
     if (!values.wait) return
@@ -40,6 +86,14 @@ export const trigger = command({
     return finished.status === "completed" ? 0 : 1
   },
 })
+
+/** The types of what is triggered aren't known here. The client checks values against their schemas. */
+interface LooseClient extends Pick<Client<unknown>, "runs"> {
+  trigger(task: AnyTask, input: unknown, options: object): Promise<RunHandle>
+  publish(topic: AnyTopic, message: unknown): Promise<void>
+  send(queue: AnyQueue, message: unknown, options: object): Promise<void>
+  call(fn: AnyFn, input: unknown): Promise<unknown>
+}
 
 /** Dates, maps and other values JSON doesn't have are written the way portask stores them. */
 export function runToJson(run: Run): string {

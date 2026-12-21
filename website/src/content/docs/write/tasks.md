@@ -3,6 +3,9 @@ title: Tasks
 description: Define a task, its input and its settings.
 ---
 
+A task is durable: it records its steps, can wait for days and continues after a crash. For short work that can start again from
+the beginning, an ordinary [function](/portask/functions/overview/) is enough.
+
 ```ts title="src/tasks/resize.ts"
 import { task } from "portask"
 import { z } from "zod"
@@ -34,7 +37,7 @@ Export every task from a file that matches `tasks` in
 
 :::caution
 Treat `id` as permanent. Changing it makes a new task and leaves the old one deployed until you
-[prune](/portask/operate/deploy/#remove-a-task) it.
+[prune](/portask/operate/deploy/#remove-a-task-or-function) it.
 :::
 
 ## Input

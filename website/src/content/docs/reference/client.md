@@ -15,8 +15,8 @@ const client = createClient<typeof tasks>(aws({ app: "shop", stage: "prod" }))
 
 | Transport                               |                                                                                                   |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `aws({ app, stage, region?, lambda? })` | Tasks deployed to AWS. `lambda` takes your own `LambdaClient`, for example with other credentials |
-| `devServer({ url? })`                   | Tasks under `portask dev`. `url` defaults to `PORTASK_DEV_URL`, then `http://127.0.0.1:4400`      |
+| `aws({ app, stage, region?, lambda?, sns?, sqs? })` | What you deployed to AWS. `lambda`, `sns` and `sqs` take your own SDK clients, for example with other credentials |
+| `devServer({ url? })`                   | What runs under `portask dev`. `url` defaults to `PORTASK_DEV_URL`, then `http://127.0.0.1:4400`      |
 
 `aws` comes from `@portask/aws`, and `devServer` from `portask`. Creating a client makes no request.
 
@@ -48,11 +48,21 @@ Cancelling a run doesn't cancel tasks that it started with `ctx.call` or `ctx.st
 | `events.complete(event, token, payload)` | Completes a wait. `event` is an ID, or the event itself to also check the payload first |
 | `events.fail(token, reason)`             | Fails a wait. The task gets an `EventFailedError` with the reason                       |
 
+## Functions and messages
+
+| Method                             | Returns    |                                                                                    |
+| ---------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| `call(fn, input)`                  | its result | Calls an [`fn`](/portask/functions/events/) and waits. Throws what it threw        |
+| `publish(topic, message)`          |            | Sends a message to every subscriber of a [topic](/portask/functions/topics/)       |
+| `send(queue, message, { delay? })` |            | Adds a message to a [queue](/portask/functions/queues/). `delay` is at most `"15m"` |
+
+Each takes an ID, or the function, topic or queue itself to also check the value first.
+
 ## Errors
 
 | Error                      | When                                                                        |
 | -------------------------- | --------------------------------------------------------------------------- |
-| `NotFoundError`            | There is no such task or run, or nothing waits for that token any more      |
+| `NotFoundError`            | There is no such task, function, topic, queue or run, or nothing waits for that token any more      |
 | `IdempotencyConflictError` | The key was used before with a different input                              |
 | `ValidationError`          | You passed the task or event itself, and the value doesn't match its schema |
 | `SerializationError`       | The input or payload can't be stored                                        |

@@ -218,3 +218,118 @@ export const report = task({
     expect(loads).toBe(before)
   })
 })
+
+describe("functions", () => {
+  const functions = `import { fn, http, HttpError, queue, subscribe, topic } from "portask"
+import { z } from "zod"
+import { double } from "../tasks/all.js"
+export const paid = topic({ id: "paid", schema: z.object({ id: z.string() }) })
+export const jobs = queue({ id: "jobs", schema: z.object({ id: z.string() }), run: ({ id }, ctx) => ctx.log.info("job", { id }) })
+export const onPaid = subscribe({ id: "on-paid", topic: paid, run: ({ id }, ctx) => ctx.send(jobs, { id }) })
+export const pay = http({
+  id: "pay",
+  route: "POST /orders/{id}/pay",
+  body: z.object({ total: z.number() }),
+  run: async ({ params, body }, ctx) => {
+    if (body.total < 0) throw new HttpError(422, "Negative")
+    await ctx.publish(paid, { id: params.id })
+    const run = await ctx.start(double, { n: body.total })
+    const headers = new Headers({ "x-run": run.id })
+    headers.append("set-cookie", "a=1")
+    headers.append("set-cookie", "b=2")
+    return Response.json({ ok: true }, { status: 201, headers })
+  },
+})
+export const nightlyFn = fn({ id: "nightly-fn", schedule: { cron: "0 3 * * *" }, run: () => 1 })
+`
+  beforeEach(() => project.write("src/functions/all.ts", functions))
+  const post = (url: string, body: string, headers: Record<string, string> = {}) =>
+    fetch(url, { method: "POST", body, headers: { "content-type": "application/json", ...headers } })
+
+  it("serves endpoints, and everything that follows from a request", async () => {
+    const { session } = await start()
+    const url = `${session.apiUrl}/orders/a%2Fb/pay`
+    const response = await post(url, '{"total":4}')
+    expect(response.status).toBe(201)
+    expect(await response.json()).toEqual({ ok: true })
+    expect(response.headers.getSetCookie()).toEqual(["a=1", "b=2"])
+    expect(await session.runtime.get(response.headers.get("x-run")!)).toMatchObject({ taskId: "double" })
+    await until(() => session.runtime.functions.calls.length === 3)
+    expect(session.runtime.functions.calls.map(({ functionId, status }) => [functionId, status])).toEqual([
+      ["jobs", "completed"],
+      ["on-paid", "completed"],
+      ["pay", "completed"],
+    ])
+    expect(session.runtime.functions.calls[0]).toMatchObject({ input: { id: "a/b" }, logs: [{ message: "job" }] })
+
+    expect((await post(url, '{"total":-1}')).status).toBe(422)
+    expect((await post(url, "{")).status).toBe(400)
+    expect((await fetch(url)).status).toBe(404)
+    expect((await post(url, `"${"x".repeat(6_000_000)}"`)).status).toBe(413)
+    // Not configured, so browsers keep other origins out.
+    const preflight = { method: "OPTIONS", headers: { origin: "http://x", "access-control-request-method": "POST" } }
+    expect((await fetch(url, preflight)).status).toBe(404)
+  })
+
+  it("answers preflight requests like API Gateway", async () => {
+    await project.write(
+      "portask.config.ts",
+      config.replace(
+        'app: "test"',
+        'app: "test", http: { cors: { origins: ["https://shop.example"], headers: ["X-Shop"], credentials: true } }',
+      ),
+    )
+    const { session } = await start()
+    const url = `${session.apiUrl}/orders/1/pay`
+    const headers = { origin: "https://shop.example", "access-control-request-method": "POST" }
+    const preflight = await fetch(url, { method: "OPTIONS", headers })
+    expect(preflight.status).toBe(204)
+    expect(Object.fromEntries(preflight.headers)).toMatchObject({
+      "access-control-allow-origin": "https://shop.example",
+      "access-control-allow-headers": "content-type,authorization,x-shop",
+      "access-control-allow-credentials": "true",
+    })
+    const other = await post(url, '{"total":1}', { origin: "https://evil.example" })
+    expect([other.status, other.headers.get("access-control-allow-origin")]).toEqual([201, null])
+  })
+
+  it("tells the dashboard about functions, and runs them from its forms", async () => {
+    const { session } = await start()
+    const overview = (await (await fetch(`${session.url}/api/overview`)).json()).data
+    expect(overview.functions).toEqual([
+      { id: "jobs", kind: "queue", takesInput: true },
+      {
+        id: "nightly-fn",
+        kind: "fn",
+        takesInput: false,
+        schedule: { cron: "0 3 * * *", timezone: "UTC", nextAt: expect.any(Number) },
+      },
+      { id: "on-paid", kind: "subscriber", takesInput: true, topic: "paid" },
+      { id: "pay", kind: "http", takesInput: true, route: "POST /orders/{id}/pay" },
+    ])
+    expect(overview).toMatchObject({ topics: ["paid"], apiUrl: session.apiUrl })
+    const form = async (path: string, body: object) => (await post(session.url + path, JSON.stringify(body))).json()
+    expect(await form("/api/request", { method: "POST", path: "/orders/1/pay", body: '{"total":1}' })).toMatchObject({
+      data: { status: 201, body: '{"ok":true}' },
+    })
+    expect(await form("/api/call", { functionId: "nightly-fn", payload: { portask: 1 } })).toEqual({ data: 1 })
+    expect(await form("/api/send", { queueId: "jobs", message: {}, check: true })).toMatchObject({
+      error: { message: expect.stringContaining('Invalid message for queue "jobs"') },
+    })
+    expect(await form("/api/publish", { topicId: "paid", message: { id: "9" }, check: true })).toEqual({ data: null })
+    await until(async () => {
+      const { data } = await (await fetch(`${session.url}/api/calls?function=jobs`)).json()
+      return data.some((call: any) => call.input.id === "9" && call.status === "completed")
+    })
+  })
+
+  it("starts serving endpoints when the first one is added", async () => {
+    await project.write("src/functions/all.ts", "export {}")
+    const { session } = await start({ watch: true })
+    expect(session.apiUrl).toBeUndefined()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    await project.write("src/functions/all.ts", functions)
+    await until(() => session.apiUrl !== undefined)
+    expect((await post(`${session.apiUrl}/orders/1/pay`, '{"total":1}')).status).toBe(201)
+  })
+})

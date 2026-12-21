@@ -7,13 +7,20 @@ import {
   createClient,
   type EventToken,
   event,
+  fn,
+  http,
+  queue,
   type RunHandle,
+  subscribe,
   type TaskContext,
   type TaskInput,
   type TaskOutput,
+  type Trigger,
   task,
+  topic,
   unchecked,
 } from "../src/index.ts"
+import { createTestRunner } from "../src/testing/index.ts"
 
 const sendEmail = task({
   id: "send-email",
@@ -216,5 +223,129 @@ describe("onFailure", () => {
       },
       run: async ({ a }) => a,
     })
+  })
+})
+
+const orderPaid = topic({ id: "order-paid", schema: z.object({ orderId: z.string(), at: z.coerce.date() }) })
+const resize = queue({
+  id: "resize",
+  schema: z.object({ key: z.string(), width: z.number().default(100) }),
+  run: ({ width }, ctx) => {
+    expectTypeOf(width).toBeNumber()
+    expectTypeOf(ctx.attempt).toBeNumber()
+  },
+})
+const convert = fn({
+  id: "convert",
+  input: z.object({ html: z.string() }),
+  run: async ({ html }, ctx) => {
+    expectTypeOf(ctx.scheduledAt).toEqualTypeOf<Date | undefined>()
+    return { text: html, at: new Date() }
+  },
+})
+const now = fn({ id: "now", run: () => new Date() })
+
+describe("http", () => {
+  it("takes params from the route, and query and body from their schemas", () => {
+    http({
+      id: "a",
+      route: "PUT /users/{user}/files/{path+}",
+      query: z.object({ page: z.coerce.number() }),
+      body: z.object({ name: z.string() }),
+      run: ({ params, query, body, request }) => {
+        expectTypeOf(params).toEqualTypeOf<{ user: string; path: string }>()
+        expectTypeOf(query).toEqualTypeOf<{ page: number }>()
+        expectTypeOf(body).toEqualTypeOf<{ name: string }>()
+        expectTypeOf(request).toEqualTypeOf<Request>()
+      },
+    })
+    http({
+      id: "b",
+      route: "GET /",
+      run: ({ params, query, body }) => {
+        expectTypeOf<keyof typeof params>().toBeNever()
+        expectTypeOf(query.page).toEqualTypeOf<string | string[] | undefined>()
+        expectTypeOf(body).toBeUndefined()
+      },
+    })
+    // @ts-expect-error the route has no such parameter
+    http({ id: "c", route: "GET /a/{id}", run: ({ params }) => params.name })
+    // @ts-expect-error not a route
+    http({ id: "d", route: "/a", run: () => {} })
+    // @ts-expect-error not a method
+    http({ id: "e", route: "FETCH /a", run: () => {} })
+    http({
+      id: "f",
+      route: "/a" as string,
+      run: ({ params }) => expectTypeOf(params.x).toEqualTypeOf<string | undefined>(),
+    })
+  })
+})
+
+describe("topics, queues and fn", () => {
+  const all = { ...tasks, orderPaid, resize, convert, now }
+  const typed = createClient<typeof all>(transport)
+
+  it("types messages before and after parsing", () => {
+    subscribe({
+      id: "s",
+      topic: orderPaid,
+      run: (message) => expectTypeOf(message).toEqualTypeOf<{ orderId: string; at: Date }>(),
+    })
+    void typed.publish(orderPaid, { orderId: "1", at: new Date() })
+    void typed.publish("order-paid", { orderId: "1", at: new Date() })
+    void typed.send("resize", { key: "a" }, { delay: "5m" })
+    void ctx.send(resize, { key: "a" })
+    void ctx.publish(orderPaid, { orderId: "1", at: new Date() })
+    // @ts-expect-error a topic isn't a queue
+    void typed.send("order-paid", { orderId: "1", at: new Date() })
+    // @ts-expect-error width is a number
+    void typed.send(resize, { key: "a", width: "1" })
+    // @ts-expect-error not a duration
+    void typed.send(resize, { key: "a" }, { delay: "soon" })
+  })
+
+  it("types calls", () => {
+    expectTypeOf(typed.call("convert", { html: "" })).resolves.toEqualTypeOf<{ text: string; at: Date }>()
+    expectTypeOf(typed.call(now)).resolves.toEqualTypeOf<Date>()
+    // @ts-expect-error a task is triggered, not called
+    void typed.call("send-email", { to: "" })
+    // @ts-expect-error input is missing
+    void typed.call(convert)
+    // @ts-expect-error a function can't be stored
+    fn({ id: "bad", run: () => () => 1 })
+    // @ts-expect-error not a cron expression
+    fn({ id: "bad", schedule: { cron: "0 9 * *" }, run: () => {} })
+    fn({
+      id: "daily",
+      input: z.object({ day: z.string() }),
+      schedule: { cron: "0 9 * * *", input: { day: "" } },
+      run: ({ day }) => day,
+    })
+  })
+
+  it("types events of a trigger", () => {
+    const on = { platform: "aws", type: "s3", read: () => [] } as Trigger<{ key: string }>
+    fn({ id: "uploaded", on, run: ({ key }) => expectTypeOf(key).toBeString() })
+  })
+
+  it("types the test runner", () => {
+    const t = createTestRunner()
+    const get = http({ id: "g", route: "GET /a/{id}", run: () => {} })
+    const post = http({ id: "p", route: "POST /a", body: z.object({ n: z.number() }), run: () => {} })
+    const root = http({ id: "r", route: "GET /", run: () => {} })
+    void (() => [
+      t.request(get, { params: { id: "1" } }),
+      t.request(post, { body: { n: 1 } }),
+      t.request(root),
+      t.request(get, new Request("http://x/a/1")),
+      // @ts-expect-error the parameter is missing
+      t.request(get),
+      // @ts-expect-error n is a number
+      t.request(post, { body: { n: "1" } }),
+      t.deliver(resize, { key: "a" }),
+      // @ts-expect-error key is missing
+      t.deliver(resize, {}),
+    ])
   })
 })

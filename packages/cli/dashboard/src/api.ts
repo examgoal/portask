@@ -1,8 +1,18 @@
 import type { Envelope, Json, SerializedError } from "portask/adapter"
-import type { LogLine, OperationRecord, RunState } from "portask/local"
-import type { Overview, TaskSummary } from "../../src/dev/server.ts"
+import type { FunctionCall, LogLine, OperationRecord, RunState } from "portask/local"
+import type { FunctionSummary, Overview, ScheduleSummary, TaskSummary } from "../../src/dev/server.ts"
 
-export type { Json, LogLine, OperationRecord, Overview, SerializedError, TaskSummary }
+export type {
+  FunctionCall,
+  FunctionSummary,
+  Json,
+  LogLine,
+  OperationRecord,
+  Overview,
+  ScheduleSummary,
+  SerializedError,
+  TaskSummary,
+}
 export type RunListItem = Omit<RunState, "payload" | "output"> & { waiting: boolean }
 export interface RunDetail {
   run: RunState & { waiting: boolean }
@@ -29,6 +39,17 @@ export const api = {
   run: (id: string) => request<RunDetail>(`/api/run?id=${encodeURIComponent(id)}`),
   start: (taskId: string, payload: Envelope) =>
     request<{ runId: string }>("/api/start", { taskId, payload, check: true }),
+  calls: (id: string) => request<FunctionCall[]>(`/api/calls?function=${encodeURIComponent(id)}`),
+  publish: (topicId: string, message: Json) => request<null>("/api/publish", { topicId, message, check: true }),
+  send: (queueId: string, message: Json) => request<null>("/api/send", { queueId, message, check: true }),
+  call: (functionId: string, input?: Json) =>
+    request<Json>("/api/call", { functionId, payload: { portask: 1, ...(input !== undefined && { input }) } }),
+  request: (method: string, path: string, body?: string) =>
+    request<{ status: number; type: string | null; body: string }>("/api/request", {
+      method,
+      path,
+      ...(body !== undefined && { body }),
+    }),
   cancel: (runId: string) => request<null>("/api/cancel", { runId }),
   completeEvent: (token: string, payload: Json) =>
     request<null>("/api/events/complete", { token, payload, check: true }),

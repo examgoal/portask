@@ -467,6 +467,86 @@ button.danger {
   color: var(--failed);
 }
 
+.function {
+  padding: 12px 24px 48px;
+}
+.function > * {
+  max-width: 860px;
+}
+.function .runs-header,
+.function .empty {
+  padding-inline: 0;
+}
+.about {
+  flex-basis: 100%;
+}
+.section {
+  margin: 28px 0 4px;
+}
+.function .links a {
+  display: inline-block;
+  padding: 4px 0;
+  text-decoration: underline;
+}
+.try {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.try > * {
+  width: 100%;
+}
+.try > button {
+  width: auto;
+}
+.try h2 {
+  margin: 6px 0;
+}
+.request-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.request-line input,
+.request-line select {
+  padding: 5px 8px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.request-line select {
+  font: inherit;
+}
+.request-line input {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.calls summary {
+  display: grid;
+  grid-template-columns: 18px 1fr auto;
+  gap: 0 8px;
+  align-items: center;
+  padding: 6px 8px;
+  margin-inline: -8px;
+  border-radius: 6px;
+  cursor: pointer;
+  list-style: none;
+}
+.calls summary::-webkit-details-marker {
+  display: none;
+}
+.calls summary:hover {
+  background: var(--panel);
+}
+.call-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 4px 0 12px 18px;
+}
+
 @media (max-width: 1000px) {
   .app.has-run {
     grid-template-columns: 220px minmax(0, 1fr);
@@ -486,6 +566,8 @@ button.danger {
     height: auto;
   }
   .tasks {
+    max-height: 40vh;
+    overflow-y: auto;
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }

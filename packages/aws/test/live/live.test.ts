@@ -8,7 +8,7 @@ import {
   LambdaClient,
   ListDurableExecutionsByFunctionCommand,
 } from "@aws-sdk/client-lambda"
-import { createClient, isTask, NotFoundError, type RunHandle } from "portask"
+import { createClient, isFunction, isTask, isTopic, NotFoundError, type RunHandle } from "portask"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { createClients, planDeploy, planDestroy } from "../../src/deploy/index.ts"
 import { aws, listRuns } from "../../src/index.ts"
@@ -26,6 +26,10 @@ const plan = async (environment: Record<string, string> = {}) =>
     tasks: Object.entries(tasks).flatMap(([exportName, task]) =>
       isTask(task) ? [{ file: path.join(import.meta.dirname, "tasks.ts"), exportName, task }] : [],
     ),
+    functions: Object.entries(tasks).flatMap(([exportName, fn]) =>
+      isFunction(fn) ? [{ file: path.join(import.meta.dirname, "tasks.ts"), exportName, fn }] : [],
+    ),
+    topics: Object.values(tasks).flatMap((item) => (isTopic(item) ? [item] : [])),
     environment,
     defaults: { logRetentionDays: 1 },
     clients: await createClients(),
@@ -55,15 +59,20 @@ async function history(run: RunHandle) {
   return Events
 }
 
+let url: string
 beforeAll(async () => {
-  await (await plan()).apply()
+  const first = await plan()
+  await first.apply()
+  url = first.url!
 })
 
 afterAll(async () => {
   await (await planDestroy({ target, clients: await createClients() })).apply()
   const logs = new CloudWatchLogsClient({})
-  for (const task of Object.values(tasks).filter(isTask)) {
-    await logs.send(new DeleteLogGroupCommand({ logGroupName: `/aws/lambda/${functionName(target, task.id)}` }))
+  for (const definition of Object.values(tasks)) {
+    if (!isTask(definition) && !isFunction(definition)) continue
+    const logGroupName = `/aws/lambda/${functionName(target, definition.id)}`
+    await logs.send(new DeleteLogGroupCommand({ logGroupName }))
   }
 })
 
@@ -115,6 +124,41 @@ describe.concurrent("on a real account", () => {
   it("fails a step just before its function has to stop", async () => {
     const run = await client.runs.wait(await client.trigger("stuck"), { timeout: "1m" })
     expect(run).toMatchObject({ status: "completed", output: "StepTimeoutError" })
+  })
+
+  it("answers HTTP requests", async () => {
+    const response = await fetch(`${url}/echo/a%20b?tag=1&tag=2`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: "x=1; y=2" },
+      body: '{"n":1}',
+    })
+    expect(await response.json()).toEqual({
+      params: { name: "a b" },
+      query: { tag: ["1", "2"] },
+      body: { n: 1 },
+      url: "/echo/a%20b",
+    })
+    expect(response.headers.get("set-cookie")).toBe("a=1")
+    expect(response.headers.get("x-cookie")).toBe("x=1; y=2")
+    expect((await fetch(`${url}/echo/a`, { method: "POST", body: "{}" })).status).toBe(400)
+    expect((await fetch(`${url}/nope`)).status).toBe(404)
+  })
+
+  it("calls a function", async () => {
+    expect(await client.call("add", { a: 1 })).toEqual({ sum: 2, at: new Date(0) })
+  })
+
+  it("delivers a message through a topic and a queue, and tries it again", async () => {
+    await client.publish("news", { n: 21 })
+    const run = await until(async () => {
+      const runs = await listRuns(target, "child", 20)
+      for (const { id } of runs) {
+        const run = (await client.runs.get(id)) as { output?: number }
+        if (run.output === 42) return run
+      }
+      return undefined
+    })
+    expect(run.output).toBe(42)
   })
 
   it("runs on a schedule", async () => {

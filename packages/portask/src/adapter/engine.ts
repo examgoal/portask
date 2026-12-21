@@ -106,6 +106,22 @@ export interface StartRequest {
   readonly idempotencyKey?: string
 }
 
+export interface PublishRequest {
+  readonly topicId: string
+  readonly message: Json
+}
+
+export interface SendRequest {
+  readonly queueId: string
+  readonly message: Json
+  readonly delaySeconds?: number
+}
+
+export interface CallRequest {
+  readonly functionId: string
+  readonly payload: Envelope
+}
+
 export type OperationFailure = "failed" | "timed-out"
 
 /** Thrown by engines when an operation has failed for good. */

@@ -15,6 +15,8 @@ import {
   TaskUsageError,
 } from "../errors.ts"
 import type { AnyEvent } from "../event.ts"
+import type { AnyQueue, AnyTopic, SendOptions } from "../functions/define.ts"
+import { publishRequest, sendRequest } from "../functions/handle.ts"
 import { resolveRetry } from "../retry.ts"
 import { isUnchecked, parse, type Schema } from "../schema.ts"
 import type { AnyTask } from "../task.ts"
@@ -23,7 +25,9 @@ import {
   type Envelope,
   type Operation,
   OperationError,
+  type PublishRequest,
   readEnvelope,
+  type SendRequest,
   type StartRequest,
   type StepAttempt,
 } from "./engine.ts"
@@ -35,6 +39,8 @@ export interface TaskHost {
   readonly payload: unknown
   /** Starts another run without waiting for it. `task` is for engines that run it in the same process. */
   start(request: StartRequest, task: AnyTask): Promise<{ runId: string }>
+  publish(request: PublishRequest): Promise<void>
+  send(request: SendRequest): Promise<void>
 }
 
 /** Runs, or replays, one task on an engine. Resolves with its encoded output. */
@@ -139,6 +145,26 @@ class Context implements TaskContext {
         return (await this.#host.start(request, task)).runId
       })
       return { id, taskId: task.id }
+    })
+  }
+
+  publish(topic: AnyTopic, message: unknown): Promise<void> {
+    return this.#operation("publish", topic.id, async (op) => {
+      const request = await publishRequest(topic, message)
+      await this.#step(op, resolveRetry(this.#task.retry), async () => {
+        await this.#host.publish(request)
+        return null
+      })
+    })
+  }
+
+  send(queue: AnyQueue, message: unknown, options?: SendOptions): Promise<void> {
+    return this.#operation("send", queue.id, async (op) => {
+      const request = await sendRequest(queue, message, options)
+      await this.#step(op, resolveRetry(this.#task.retry), async () => {
+        await this.#host.send(request)
+        return null
+      })
     })
   }
 

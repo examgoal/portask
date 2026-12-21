@@ -57,6 +57,20 @@ A run can also fail to start, for example when a schedule points to a function t
 [`deadLetterArn`](/portask/reference/aws/) to the ARN of an SQS queue to keep the payload of runs that failed or never
 started, and put an alarm on the queue's length.
 
+## Hear about failed functions
+
+Functions have no `onFailure`. These CloudWatch metrics make good alarms:
+
+| Metric                                                           | Tells you                              |
+| ---------------------------------------------------------------- | -------------------------------------- |
+| `ApproximateNumberOfMessagesVisible` of a queue's `-dead` queue  | Messages that failed for good          |
+| `ApproximateAgeOfOldestMessage` of a queue                       | It can't keep up                       |
+| `5xx` of the API                                                 | Endpoints that fail                    |
+| `Errors` of a Lambda function                                    | Subscribers, schedules and events that fail |
+
+An endpoint that throws answers with a `500`, so it doesn't count under `Errors`. Neither does a message of a queue that will be
+tried again.
+
 ## Look at a run
 
 ```sh
@@ -70,8 +84,8 @@ It shows every operation with its attempts, input and result.
 
 ## Read the logs
 
-`ctx.log` writes to CloudWatch Logs, to the group `/aws/lambda/<app>_<stage>_<task>`. A line is written once, even when the
-task is replayed. Logs are kept for 30 days. Change that with
+`ctx.log` writes to CloudWatch Logs, to the group `/aws/lambda/<app>_<stage>_<id>`. A line of a task is written once, even when
+it is replayed. Logs are kept for 30 days. Change that with
 [`logRetentionDays`](/portask/reference/aws/).
 
 ```sh

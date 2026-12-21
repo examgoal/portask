@@ -1,4 +1,4 @@
-import { event, NonRetryableError, type StepFailedError, task } from "portask"
+import { event, fn, http, NonRetryableError, queue, type StepFailedError, subscribe, task, topic } from "portask"
 import { z } from "zod"
 
 export const answer = event({ id: "answer", schema: z.object({ ok: z.boolean() }) })
@@ -64,4 +64,34 @@ export const everyMinute = task({
   id: "every-minute",
   schedule: { cron: "* * * * *" },
   run: async (_, ctx) => ctx.run.scheduledAt,
+})
+
+export const echo = http({
+  id: "echo",
+  route: "POST /echo/{name}",
+  body: z.object({ n: z.number() }),
+  run: ({ params, query, body, request }) =>
+    Response.json(
+      { params, query, body, url: new URL(request.url).pathname },
+      { headers: { "set-cookie": "a=1", "x-cookie": request.headers.get("cookie") ?? "" } },
+    ),
+})
+
+export const add = fn({
+  id: "add",
+  input: z.object({ a: z.number() }),
+  run: ({ a }) => ({ sum: a + 1, at: new Date(0) }),
+})
+
+// A message travels from the topic to the queue and ends as a run, which the test can look up.
+export const news = topic({ id: "news", schema: z.object({ n: z.number() }) })
+export const forward = subscribe({ id: "forward", topic: news, run: (message, ctx) => ctx.send(work, message) })
+export const work = queue({
+  id: "work",
+  schema: z.object({ n: z.number() }),
+  retry: { maxAttempts: 2, initialDelay: "1s" },
+  run: async ({ n }, ctx) => {
+    if (ctx.attempt === 1) throw new Error("the first delivery fails")
+    await ctx.start(child, { n }, { idempotencyKey: `message-${n}` })
+  },
 })

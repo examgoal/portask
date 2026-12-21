@@ -1,9 +1,9 @@
 {
   "name": "portask",
-  "description": "Write durable background tasks with portask, and run them on AWS Lambda",
+  "description": "Write serverless functions and durable tasks with portask, and run them on AWS",
   "author": { "name": "examgoal", "url": "https://github.com/examgoal" },
   "homepage": "https://examgoal.github.io/portask/project/ai-agents/",
   "repository": "https://github.com/examgoal/portask",
   "license": "MIT",
-  "keywords": ["typescript", "background-jobs", "durable-execution", "aws-lambda"]
+  "keywords": ["typescript", "serverless", "background-jobs", "durable-execution", "aws-lambda"]
 }

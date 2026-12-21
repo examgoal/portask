@@ -1,13 +1,13 @@
 ---
 title: Permissions
-description: What your tasks, your app and the person or pipeline that deploys may do on AWS.
+description: What your code, your app and the person or pipeline that deploys may do on AWS.
 ---
 
 Three parties need access. In the examples, replace `ACCOUNT`, `REGION`, `shop` and `prod` with yours.
 
-## For your tasks
+## For your tasks and functions
 
-A deploy creates one role per stage. It allows a task to:
+A deploy creates one role per stage. It allows:
 
 | Action                                                                 | On                                   |
 | ---------------------------------------------------------------------- | ------------------------------------ |
@@ -15,8 +15,11 @@ A deploy creates one role per stage. It allows a task to:
 | `lambda:InvokeFunction`                                                | functions of the same app and stage  |
 | `logs:CreateLogGroup`, `logs:CreateLogStream`, `logs:PutLogEvents`     | log groups of the same app and stage |
 | `sqs:SendMessage`, `sns:Publish`                                       | your `deadLetterArn`, if you set one |
+| `sns:Publish`                                                          | topics of the same app and stage, if you have any |
+| sending, receiving and deleting messages in SQS                        | queues of the same app and stage, if you have any |
+| receiving and deleting messages in SQS                                 | queues that you name in an `sqs` trigger |
 
-A task that uses other AWS services needs more. Add managed policies, either AWS's or your own:
+Code that uses other AWS services needs more. Add managed policies, either AWS's or your own:
 
 ```ts title="src/tasks/report.ts"
 import type {} from "@portask/aws"
@@ -30,14 +33,14 @@ export const report = task({
 ```
 
 :::caution
-Tasks of a stage share the role, so `policies` of one task apply to all of them.
+Everything in a stage shares the role, so `policies` of one task or function apply to all of them.
 :::
 
 ### Bring your own role
 
 Set `role` to the ARN of a role that you manage. It needs what the table lists, and it has to trust
-`lambda.amazonaws.com`. If the task has a schedule, it has to trust `scheduler.amazonaws.com` too. When every task has its
-own `role`, a deploy doesn't touch IAM except to pass those roles.
+`lambda.amazonaws.com`. With a schedule, it has to trust `scheduler.amazonaws.com` too. When every task and function has
+its own `role`, a deploy doesn't touch IAM except to pass those roles.
 
 ## For your app
 
@@ -66,7 +69,17 @@ This lets the [client](/portask/start/trigger/) start, find and cancel runs, and
 }
 ```
 
-An app that only triggers tasks needs just `lambda:InvokeFunction`, and `lambda:GetDurableExecution` if it uses idempotency
+To [publish and send messages](/portask/start/trigger/#topics-queues-and-functions), add:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": ["sns:Publish", "sqs:GetQueueUrl", "sqs:SendMessage"],
+  "Resource": ["arn:aws:sns:REGION:ACCOUNT:shop_prod_*", "arn:aws:sqs:REGION:ACCOUNT:shop_prod_*"]
+}
+```
+
+An app that only triggers tasks and calls functions needs just `lambda:InvokeFunction`, and `lambda:GetDurableExecution` if it uses idempotency
 keys.
 
 Anyone with `lambda:GetDurableExecution` can read a run's input and output.
@@ -138,9 +151,81 @@ Anyone with `lambda:GetDurableExecution` can read a run's input and output.
 }
 ```
 
+For [functions](/portask/functions/overview/) that something in AWS calls, add these statements. Leave out the services you don't
+use:
+
+```json
+[
+  {
+    "Effect": "Allow",
+    "Action": ["lambda:AddPermission", "lambda:RemovePermission"],
+    "Resource": ["arn:aws:lambda:REGION:ACCOUNT:function:shop_*", "arn:aws:lambda:REGION:ACCOUNT:function:shop_*:*"]
+  },
+  {
+    "Effect": "Allow",
+    "Action": ["apigateway:GET", "apigateway:POST", "apigateway:PATCH", "apigateway:DELETE", "apigateway:TagResource"],
+    "Resource": ["arn:aws:apigateway:REGION::/apis", "arn:aws:apigateway:REGION::/apis/*", "arn:aws:apigateway:REGION::/tags/*"]
+  },
+  {
+    "Effect": "Allow",
+    "Action": ["sns:ListTopics", "sns:ListSubscriptions", "sns:Unsubscribe"],
+    "Resource": "*"
+  },
+  {
+    "Effect": "Allow",
+    "Action": ["sns:CreateTopic", "sns:DeleteTopic", "sns:ListTagsForResource", "sns:Subscribe", "sns:TagResource"],
+    "Resource": "arn:aws:sns:REGION:ACCOUNT:shop_*"
+  },
+  {
+    "Effect": "Allow",
+    "Action": [
+      "lambda:CreateEventSourceMapping",
+      "lambda:DeleteEventSourceMapping",
+      "lambda:ListEventSourceMappings",
+      "lambda:TagResource",
+      "lambda:UpdateEventSourceMapping",
+      "sqs:ListQueues"
+    ],
+    "Resource": "*"
+  },
+  {
+    "Effect": "Allow",
+    "Action": [
+      "sqs:CreateQueue",
+      "sqs:DeleteQueue",
+      "sqs:GetQueueAttributes",
+      "sqs:ListQueueTags",
+      "sqs:SetQueueAttributes",
+      "sqs:TagQueue"
+    ],
+    "Resource": "arn:aws:sqs:REGION:ACCOUNT:shop_*"
+  },
+  {
+    "Effect": "Allow",
+    "Action": ["events:ListEventBuses", "events:ListRules"],
+    "Resource": "*"
+  },
+  {
+    "Effect": "Allow",
+    "Action": [
+      "events:DeleteRule",
+      "events:ListTagsForResource",
+      "events:ListTargetsByRule",
+      "events:PutRule",
+      "events:PutTargets",
+      "events:RemoveTargets",
+      "events:TagResource"
+    ],
+    "Resource": ["arn:aws:events:REGION:ACCOUNT:rule/shop_*", "arn:aws:events:REGION:ACCOUNT:rule/*/shop_*"]
+  }
+]
+```
+
+An `sns` trigger also needs `sns:Subscribe` on the topic it names.
+
 :::note
-This policy was put together from the calls that a deploy makes. It has not been tried on a real account with exactly these
-permissions. If AWS denies something, the error names the missing action. Please
+These policies were put together from the calls that a deploy makes. They have not been tried on a real account with exactly
+these permissions. If AWS denies something, the error names the missing action. Please
 [tell us](https://github.com/examgoal/portask/issues).
 :::
 

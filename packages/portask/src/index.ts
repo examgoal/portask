@@ -9,7 +9,7 @@ export {
   type TriggerOptions,
   type WaitOptions,
 } from "./client.ts"
-export { defineConfig, type PortaskConfig } from "./config.ts"
+export { defineConfig, type HttpConfig, type PortaskConfig } from "./config.ts"
 export type {
   FanOutOptions,
   Logger,
@@ -48,6 +48,43 @@ export {
   event,
   isEvent,
 } from "./event.ts"
+export {
+  type AnyFn,
+  type AnyFunction,
+  type AnyQueue,
+  type AnySubscriber,
+  type AnyTopic,
+  type Fn,
+  type FnContext,
+  type FnInput,
+  type FnOutput,
+  type FunctionContext,
+  fn,
+  isFunction,
+  isTopic,
+  type Queue,
+  type QueueContext,
+  type QueueMessage,
+  queue,
+  type SendOptions,
+  type StartOptions,
+  type Subscriber,
+  subscribe,
+  type Topic,
+  type TopicMessage,
+  type Trigger,
+  topic,
+} from "./functions/define.ts"
+export {
+  type AnyHttp,
+  type Http,
+  HttpError,
+  type HttpErrorOptions,
+  type HttpInput,
+  type HttpMethod,
+  http,
+  type RouteParams,
+} from "./functions/http.ts"
 export type { RetryPolicy } from "./retry.ts"
 export { type Schema, unchecked } from "./schema.ts"
 export {
@@ -56,6 +93,7 @@ export {
   type PlatformOptions,
   type RunHandle,
   type Schedule,
+  type ScheduleOptions,
   type ScheduleTick,
   type Task,
   type TaskFailure,

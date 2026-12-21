@@ -1,7 +1,7 @@
 import { createClient, type RunStatus } from "portask"
 import { findDevServer } from "../dev/index.ts"
 import { UserError } from "../errors.ts"
-import { loadProject, loadTasks, type Project } from "../project.ts"
+import { loadDefinitions, loadProject, type Project } from "../project.ts"
 import { columns, dim, elapsed, green, print, red, yellow } from "../ui.ts"
 import { command, jsonFlag, targetFlags, wholeNumber } from "./command.ts"
 import { connect } from "./connect.ts"
@@ -85,7 +85,7 @@ async function listDeployed(
 ): Promise<Row[]> {
   const { listRuns } = await import("@portask/aws")
   const target = { app: project.config.app, stage, ...(region && { region }) }
-  const ids = task ? [task] : (await loadTasks(project)).tasks.map((found) => found.task.id)
+  const ids = task ? [task] : (await loadDefinitions(project)).tasks.map((found) => found.task.id)
   // Tasks that are in the project but not deployed yet have no runs.
   const lists = await Promise.all(
     ids.map((id) =>

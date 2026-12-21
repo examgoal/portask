@@ -1,9 +1,9 @@
 ---
-title: Trigger tasks
-description: Start tasks from your app with a typed client, wait for results and cancel runs.
+title: The client
+description: Start tasks, call functions and send messages from your app, with types from your definitions.
 ---
 
-A client starts tasks from anywhere: an API route, a queue consumer or a script.
+A client starts tasks, calls functions and sends messages from anywhere: an API route, a server or a script.
 
 ```ts title="src/app.ts"
 import { aws } from "@portask/aws"
@@ -16,7 +16,8 @@ export const client = createClient<typeof tasks>(
 ```
 
 `import type` gives you the types without bundling any task code into your app. If your tasks are in several files,
-re-export them from one, for example `src/tasks/index.ts`.
+re-export them from one, for example `src/tasks/index.ts`. To add another module, join the types:
+`createClient<typeof tasks & typeof functions>(…)`.
 
 ## Start a run
 
@@ -85,6 +86,20 @@ await client.events.fail(token, "The manager left the company")
 ```
 
 See [Waiting for events](/portask/write/waiting/#events).
+
+## Topics, queues and functions
+
+```ts
+await client.publish("order-paid", { orderId: "7" }) // to every subscriber of the topic
+await client.send("make-thumbnail", { url }, { delay: "5m" }) // to the queue
+const { text } = await client.call("convert", { html: "<b>Hi</b>" }) // waits for the result
+```
+
+`publish` and `send` return once AWS has the message. Pass the topic or queue itself instead of its ID to check the message
+first. Endpoints need no client: send them a request.
+
+[Topics](/portask/functions/topics/), [queues](/portask/functions/queues/) and
+[plain functions](/portask/functions/events/#call-it-from-your-app) have pages of their own.
 
 ## Which permissions it needs
 

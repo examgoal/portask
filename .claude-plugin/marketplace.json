@@ -1,12 +1,12 @@
 {
   "name": "portask",
   "owner": { "name": "examgoal", "url": "https://github.com/examgoal" },
-  "metadata": { "description": "Skills for writing and running portask tasks" },
+  "metadata": { "description": "Skills for writing and running portask functions and tasks" },
   "plugins": [
     {
       "name": "portask",
       "source": "./",
-      "description": "Write durable background tasks with portask, and run them on AWS Lambda",
+      "description": "Write serverless functions and durable tasks with portask, and run them on AWS",
       "homepage": "https://examgoal.github.io/portask/project/ai-agents/"
     }
   ]

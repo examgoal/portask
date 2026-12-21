@@ -1,6 +1,6 @@
 ---
 title: Production checklist
-description: What to go through before you rely on a task.
+description: What to go through before you rely on your tasks and functions.
 ---
 
 ## The code
@@ -14,6 +14,13 @@ description: What to go through before you rely on a task.
 - [ ] A [test](/portask/write/testing/) covers the normal path, a failing step and an event that times out.
 - [ ] No step returns a [secret](/portask/operate/secrets/#secrets), or more personal data than needed.
 
+### If you have functions
+
+- [ ] Each [endpoint](/portask/functions/http/) that isn't meant for everyone [checks who is
+      calling](/portask/recipes/protect-endpoint/), and whether they may see what they ask for.
+- [ ] Every function that handles messages or events is safe to run twice.
+- [ ] CORS lists your own origins, not `"*"`.
+
 ## The deployment
 
 - [ ] Production has its own stage, ideally in its own AWS account.
@@ -26,6 +33,7 @@ description: What to go through before you rely on a task.
 
 - [ ] Someone [hears about failures](/portask/operate/monitoring/). You have seen the alert arrive once.
 - [ ] `deadLetterArn` points to a queue for tasks whose runs must not get lost.
+- [ ] Someone hears about messages in a [dead letter queue](/portask/functions/queues/#when-a-message-fails).
 - [ ] A slow database or API can't be [overwhelmed](/portask/operate/limits/#concurrency) by a burst of runs.
 - [ ] You have tried a [rollback](/portask/operate/deploy/#roll-back) on a test stage.
 - [ ] You have read [what has been tested on AWS](/portask/project/status/) and tried what matters to you yourself.

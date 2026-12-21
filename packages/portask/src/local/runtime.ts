@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
-import type { StartRequest } from "../adapter/engine.ts"
+import type { CallRequest, PublishRequest, SendRequest, StartRequest } from "../adapter/engine.ts"
 import { runTask } from "../adapter/run-task.ts"
 import type { ClientTransport, RunRecord } from "../client.ts"
 import type { Json } from "../codec.ts"
@@ -10,19 +10,28 @@ import {
   type SerializedError,
   serializeError,
 } from "../errors.ts"
+import type { AnyFunction, AnyTopic } from "../functions/define.ts"
 import type { AnyTask } from "../task.ts"
 import { type Clock, systemClock } from "./clock.ts"
+import { type CallLog, type FunctionCall, LocalFunctions } from "./functions.ts"
 import { Invocation, type InvocationHost } from "./invocation.ts"
 import { type LocalStore, type LogLine, MemoryStore, type OperationRecord, type RunState } from "./store.ts"
 
 export interface LocalRuntimeOptions {
   tasks: Iterable<AnyTask>
+  functions?: Iterable<AnyFunction>
+  topics?: Iterable<AnyTopic>
   store?: LocalStore
   clock?: Clock
   random?: () => number
   /** Called after a run, one of its operations or its logs change. */
   onChange?: (runId: string) => void
   onLog?: (line: LogLine) => void
+  /** Called when a call of a plain function starts and when it ends. */
+  onCall?: (call: FunctionCall) => void
+  onCallLog?: (call: FunctionCall, line: CallLog) => void
+  /** Takes messages instead of delivering them, for tests. */
+  outbox?: Pick<ClientTransport, "publish" | "send">
   /** Lets tasks use other tasks that are not in `tasks`. For tests; deployed tasks must all be listed. */
   allowUnlisted?: boolean
   /** Replaces the function of steps with a given name, for tests. */
@@ -31,8 +40,9 @@ export interface LocalRuntimeOptions {
 
 type StartOptions = Pick<RunState, "trigger" | "parent">
 
-/** Runs tasks in this process with the same replay behaviour as the deployed platforms. */
+/** Runs tasks and functions in this process with the same behaviour as the deployed platforms. */
 export class LocalRuntime implements ClientTransport {
+  readonly functions: LocalFunctions
   readonly #store: LocalStore
   readonly #clock: Clock
   readonly #options: LocalRuntimeOptions
@@ -49,6 +59,15 @@ export class LocalRuntime implements ClientTransport {
     this.#store = options.store ?? new MemoryStore()
     this.#clock = options.clock ?? systemClock
     this.#tasks = indexTasks(options.tasks)
+    this.functions = new LocalFunctions({
+      functions: options.functions ?? [],
+      topics: options.topics ?? [],
+      clock: this.#clock,
+      ...(options.random && { random: options.random }),
+      ...(options.onCall && { onCall: options.onCall }),
+      ...(options.onCallLog && { onCallLog: options.onCallLog }),
+      start: (request) => this.start(request),
+    })
   }
 
   get tasks(): AnyTask[] {
@@ -128,6 +147,18 @@ export class LocalRuntime implements ClientTransport {
     this.#arrive(this.#eventRecord(token), { error })
   }
 
+  publish(request: PublishRequest): Promise<void> {
+    return (this.#options.outbox ?? this.functions).publish(request)
+  }
+
+  send(request: SendRequest): Promise<void> {
+    return (this.#options.outbox ?? this.functions).send(request)
+  }
+
+  call(request: CallRequest): Promise<Json> {
+    return this.functions.call(request)
+  }
+
   /** Resolves when no task code is running: every run is finished or waiting. */
   async idle(): Promise<void> {
     if (this.#invocations.size > 0) await new Promise<void>((resolve) => this.#idleWaiters.push(resolve))
@@ -136,6 +167,7 @@ export class LocalRuntime implements ClientTransport {
   /** Stops timers and running code. Unfinished runs stay in the store and can be resumed later. */
   close(): void {
     this.#closed = true
+    this.functions.close()
     for (const cancel of this.#timers.values()) cancel()
     for (const invocation of this.#invocations.values()) invocation.root.stop(new Error("The runtime was closed"))
     this.#timers.clear()
@@ -180,6 +212,8 @@ export class LocalRuntime implements ClientTransport {
         this.#allow(child)
         return this.start(request, { trigger: "task" })
       },
+      publish: (request) => this.publish(request),
+      send: (request) => this.send(request),
     }).then(
       (output) => ({ status: "completed" as const, output }),
       (error) => ({ status: "failed" as const, error: serializeError(error) }),

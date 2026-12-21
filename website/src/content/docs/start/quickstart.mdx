@@ -1,6 +1,6 @@
 ---
 title: Quickstart
-description: Install portask, write a task, run it on your machine and deploy it to AWS.
+description: Install portask, run a task and an HTTP endpoint on your machine, and deploy them to AWS.
 sidebar:
   order: 1
 ---
@@ -40,13 +40,13 @@ You need [Node.js](https://nodejs.org) 22.13 or newer. An AWS account is only ne
    </TabItem>
    </Tabs>
 
-2. **Add a config file and a first task.**
+2. **Add a config file and two examples.**
 
    ```sh
    npx portask init
    ```
 
-   This writes `portask.config.ts` and `src/tasks/hello.ts`:
+   This writes `portask.config.ts`, a durable task in `src/tasks/hello.ts` and an endpoint in `src/functions/greet.ts`:
 
    ```ts title="src/tasks/hello.ts"
    import { task, unchecked } from "portask"
@@ -63,7 +63,17 @@ You need [Node.js](https://nodejs.org) 22.13 or newer. An AWS account is only ne
    })
    ```
 
-3. **Run your tasks on this machine.**
+   ```ts title="src/functions/greet.ts"
+   import { http } from "portask"
+
+   export const greet = http({
+     id: "greet",
+     route: "GET /hello/{name}",
+     run: async ({ params }) => ({ greeting: `Hello, ${params.name}!` }),
+   })
+   ```
+
+3. **Run them on this machine.**
 
    ```sh
    npx portask dev
@@ -71,7 +81,11 @@ You need [Node.js](https://nodejs.org) 22.13 or newer. An AWS account is only ne
 
    Open the dashboard at `http://127.0.0.1:4400`.
 
-4. **Start the task** from another terminal, or from the dashboard.
+4. **Try both** from another terminal, or from the dashboard.
+
+   ```sh
+   curl http://127.0.0.1:4401/hello/world
+   ```
 
    ```sh
    npx portask trigger hello '{"name":"world"}' --wait
@@ -93,12 +107,15 @@ You need [Node.js](https://nodejs.org) 22.13 or newer. An AWS account is only ne
    npx portask trigger hello '{"name":"world"}' --stage dev --wait
    ```
 
+   The deploy prints the address of your endpoint, which is **open to everyone**.
+
    When you are done, `npx portask destroy --stage dev` deletes everything it made.
 
 </Steps>
 
 ## Next
 
-- [How it works](/portask/start/how-it-works/) explains the one rule you have to know: side effects go in steps.
-- [Trigger tasks from your app](/portask/start/trigger/) with a typed client.
+- [Functions or tasks?](/portask/functions/overview/) says which one you need when.
+- [How tasks work](/portask/start/how-it-works/) explains the one rule for tasks: side effects go in steps.
+- [Use them from your app](/portask/start/trigger/) with a typed client.
 - [Tell your AI agent about portask](/portask/project/ai-agents/), so that it writes tasks correctly.

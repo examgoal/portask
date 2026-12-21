@@ -3,11 +3,12 @@ title: Write an adapter
 description: Bring portask to another platform.
 ---
 
-An adapter brings portask to another platform. It has three parts, and the first is the important one:
+An adapter brings portask to another platform. It has up to four parts, and the first is the important one:
 
 1. an **engine**, which makes operations durable
 2. a **client transport**, which starts runs and looks them up
 3. a **deployer**, if the platform needs one
+4. an entry point for plain [functions](/portask/functions/overview/), if you want to support them
 
 [`packages/aws`](https://github.com/examgoal/portask/tree/main/packages/aws) is a complete example.
 
@@ -42,6 +43,21 @@ The platform's entry point reads the payload, builds an engine and hands both to
 ```ts
 import { readEnvelope, runTask } from "portask/adapter"
 ```
+
+## Plain functions
+
+Functions need no engine. `portask/adapter` has one helper per kind, which checks the input, calls the function and turns errors into
+what the platform should do next:
+
+| Helper                                     | Gives back                                             |
+| ------------------------------------------ | ------------------------------------------------------ |
+| `runHttp(fn, request, params, host)`       | a `Response`, for errors too                           |
+| `runQueue(fn, message, attempt, host)`     | completed, try again after a delay, or give up         |
+| `runSubscriber(fn, message, host)`         | nothing. It throws if the function failed              |
+| `runFn(fn, envelope, host)`, `runEvent(…)` | the encoded result, or nothing                         |
+
+`host` says how to log, start tasks, publish and send. Triggers for `on` are objects with a `read` method that turns what the platform
+sends into events.
 
 ## The conformance suite
 

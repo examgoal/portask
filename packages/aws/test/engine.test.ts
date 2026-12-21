@@ -19,7 +19,14 @@ function run(slow: number, left: number, timeout: number): Promise<unknown> {
     run: async (_, ctx) => ctx.step("slow", () => new Promise<string>((resolve) => setTimeout(resolve, slow, "done"))),
   })
   const engine = new LambdaEngine(context, (id) => id, timeout)
-  return runTask(job, { engine, runId: "r", payload: undefined, start: async () => ({ runId: "" }) })
+  return runTask(job, {
+    engine,
+    runId: "r",
+    payload: undefined,
+    start: async () => ({ runId: "" }),
+    publish: async () => {},
+    send: async () => {},
+  })
 }
 
 it("fails a step that would never fit into its function's time limit", async () => {

@@ -2,7 +2,7 @@
 title: Use it in a web framework
 description: Start tasks from Next.js, Hono, Express and others, in development and production.
 sidebar:
-  order: 6
+  order: 7
 ---
 
 The client is a plain object that makes HTTP requests, so it works in any server code. Create it once:

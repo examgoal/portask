@@ -15,6 +15,8 @@ start with `$`.
 | `waitForEvent(name, event, { timeout, notify? })` | the event's payload   | Pauses until someone completes the event. [Events](/portask/write/waiting/#events) |
 | `call(task, input)`                               | the task's output     | Runs another task and waits for it                                                 |
 | `start(task, input)`                              | a run handle          | Starts another task and doesn't wait                                               |
+| `publish(topic, message)`                         |                       | Publishes to a [topic](/portask/functions/topics/). Retried like a step               |
+| `send(queue, message, { delay? })`                |                       | Adds a message to a [queue](/portask/functions/queues/). Retried like a step          |
 | `all(name, branches, { concurrency? })`           | a tuple of results    | Runs different branches at once. [Parallel work](/portask/write/parallel/)         |
 | `map(name, items, fn, { concurrency? })`          | an array of results   | Runs one branch per item                                                           |
 | `now()`                                           | `Date`                | The current time, the same on every replay                                         |
