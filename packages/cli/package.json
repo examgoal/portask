@@ -3,10 +3,27 @@
   "version": "0.1.0",
   "description": "The portask command: local dev server, dashboard and deploys.",
   "license": "MIT",
+  "homepage": "https://github.com/examgoal/portask#readme",
+  "bugs": "https://github.com/examgoal/portask/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/examgoal/portask.git",
+    "directory": "packages/cli"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.13"
   },
+  "keywords": [
+    "portask",
+    "cli",
+    "dev-server",
+    "aws-lambda",
+    "durable-execution",
+    "background-jobs",
+    "serverless",
+    "typescript"
+  ],
   "bin": {
     "portask": "./dist/bin.mjs"
   },

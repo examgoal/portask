@@ -39,4 +39,7 @@ is a good start. `portask destroy --stage <name>` cleans up.
 
 ## Releasing
 
-`pnpm changeset version` updates versions and changelogs, and `pnpm release` builds and publishes.
+`pnpm changeset version` updates versions and changelogs. Once that is on `main`, `pnpm release` builds the packages,
+publishes every version that isn't on npm yet and tags it. `git push --follow-tags` shares the tags.
+
+Always publish with `pnpm release`, not `npm publish`: only pnpm replaces the `workspace:` versions in the packages.

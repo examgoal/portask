@@ -3,6 +3,13 @@
   "version": "0.1.0",
   "description": "Typed, portable durable tasks for TypeScript. Write once, run on AWS Lambda durable functions.",
   "license": "MIT",
+  "homepage": "https://github.com/examgoal/portask#readme",
+  "bugs": "https://github.com/examgoal/portask/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/examgoal/portask.git",
+    "directory": "packages/portask"
+  },
   "type": "module",
   "sideEffects": false,
   "engines": {

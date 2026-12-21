@@ -3,11 +3,28 @@
   "version": "0.1.0",
   "description": "AWS Lambda durable functions adapter, client and deployer for portask.",
   "license": "MIT",
+  "homepage": "https://github.com/examgoal/portask#readme",
+  "bugs": "https://github.com/examgoal/portask/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/examgoal/portask.git",
+    "directory": "packages/aws"
+  },
   "type": "module",
   "sideEffects": false,
   "engines": {
     "node": ">=22.13"
   },
+  "keywords": [
+    "portask",
+    "aws",
+    "aws-lambda",
+    "lambda-durable-functions",
+    "durable-execution",
+    "background-jobs",
+    "serverless",
+    "typescript"
+  ],
   "files": [
     "dist"
   ],
