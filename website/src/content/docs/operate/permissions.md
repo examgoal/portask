@@ -158,7 +158,7 @@ use:
 [
   {
     "Effect": "Allow",
-    "Action": ["lambda:AddPermission", "lambda:RemovePermission"],
+    "Action": ["lambda:AddPermission", "lambda:GetPolicy", "lambda:RemovePermission"],
     "Resource": ["arn:aws:lambda:REGION:ACCOUNT:function:shop_*", "arn:aws:lambda:REGION:ACCOUNT:function:shop_*:*"]
   },
   {
@@ -182,6 +182,7 @@ use:
       "lambda:CreateEventSourceMapping",
       "lambda:DeleteEventSourceMapping",
       "lambda:ListEventSourceMappings",
+      "lambda:ListTags",
       "lambda:TagResource",
       "lambda:UpdateEventSourceMapping",
       "sqs:ListQueues"

@@ -1,4 +1,15 @@
-import { createClient, fn, http, NonRetryableError, NotFoundError, queue, subscribe, topic, unchecked } from "portask"
+import {
+  createClient,
+  fn,
+  http,
+  NonRetryableError,
+  NotFoundError,
+  queue,
+  RetryAfterError,
+  subscribe,
+  topic,
+  unchecked,
+} from "portask"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { z } from "zod"
 import { eventBridge, s3, sns, sqs } from "../src/events.ts"
@@ -106,9 +117,13 @@ describe("http handler", () => {
   it("sends binary content as base64, and explains a response that is too large", async () => {
     const image = http({ id: "image", route: "GET /", run: () => new Response(new Uint8Array([0xff, 0xd8, 0])) })
     expect(await handler(image)(httpEvent("GET", "/"))).toMatchObject({ body: "/9gA", isBase64Encoded: true })
+    // Few characters, but three bytes each.
+    const wide = http({ id: "wide", route: "GET /", run: () => "語".repeat(2_100_000) })
+    expect(await handler(wide)(httpEvent("GET", "/"))).toMatchObject({ statusCode: 500 })
+    lines.length = 0
     const large = http({ id: "large", route: "GET /", run: () => "x".repeat(6_100_000) })
     expect(await handler(large)(httpEvent("GET", "/"))).toMatchObject({ statusCode: 500 })
-    expect(lines).toMatchObject([{ level: "ERROR", message: expect.stringContaining("6.1 MB, over Lambda's limit") }])
+    expect(lines).toMatchObject([{ level: "ERROR", message: expect.stringContaining("The response is 6.1 MB") }])
   })
 
   it("answers errors itself, and logs those that the caller must not see", async () => {
@@ -235,6 +250,49 @@ describe("queue handler", () => {
   })
 })
 
+describe("queue handler and the limits of SQS", () => {
+  const failing = (error: Error) =>
+    queue({
+      id: "jobs",
+      schema: unchecked<string>(),
+      run: () => {
+        throw error
+      },
+    })
+  const event = {
+    Records: [
+      {
+        messageId: "m",
+        receiptHandle: "h",
+        body: '"x"',
+        attributes: { ApproximateReceiveCount: "1" },
+        eventSourceARN: "arn:aws:sqs:eu-west-1:123456789012:shop_prod_jobs",
+      },
+    ],
+  }
+  const sent = () => calls.filter(({ name }) => name === "SendMessage").map(({ input }) => input)
+
+  it("asks for no longer delay than a message can still be hidden", async () => {
+    await handler(failing(new RetryAfterError("later", { retryAfter: "1d" })))(event)
+    expect(calls.find(({ name }) => name === "ChangeMessageVisibility")!.input.VisibilityTimeout).toBe(42_000)
+  })
+
+  it("leaves out characters that SQS refuses", async () => {
+    await handler(failing(new NonRetryableError("\u001b[31mred\u0000 \ud83d ok 👍")))(event)
+    expect(sent()[0].MessageAttributes.error.StringValue).toBe("NonRetryableError: [31mred  ok 👍")
+  })
+
+  it("sends a message without the error when it doesn't fit with it", async () => {
+    answers.SendMessage = (input: any) => {
+      if (input.MessageAttributes) throw Object.assign(new Error("too long"), { $fault: "client" })
+      return {}
+    }
+    expect(await handler(failing(new NonRetryableError("no")))(event)).toEqual({ batchItemFailures: [] })
+    expect(sent()).toHaveLength(2)
+    delete answers.SendMessage
+  })
+})
+
 describe("fn handler", () => {
   const report = fn({
     id: "report",
@@ -288,11 +346,16 @@ describe("fn handler", () => {
   })
 
   it("reports the messages of another queue one by one", async () => {
+    const queueArn = "arn:aws:sqs:eu-west-1:1:legacy"
+    const seen: string[] = []
     const legacy = fn({
       id: "legacy",
-      on: sqs({ queueArn: "arn:aws:sqs:eu-west-1:1:legacy" }),
-      run: ({ body, attempt }) => {
+      on: sqs({ queueArn }),
+      run: async ({ body, attempt }) => {
+        seen.push(`${body} starts`)
         if (body === "bad") throw new Error(`no ${attempt}`)
+        await new Promise((resolve) => setImmediate(resolve))
+        seen.push(`${body} ends`)
       },
     })
     const record = (messageId: string, body: string) => ({
@@ -300,11 +363,20 @@ describe("fn handler", () => {
       body,
       attributes: { ApproximateReceiveCount: "2" },
       messageAttributes: {},
+      eventSourceARN: queueArn,
     })
-    expect(await handler(legacy)({ Records: [record("1", "good"), record("2", "bad")] })).toEqual({
-      batchItemFailures: [{ itemIdentifier: "2" }],
-    })
+    const Records = [record("1", "good"), record("2", "bad"), record("3", "good")]
+    expect(await handler(legacy)({ Records })).toEqual({ batchItemFailures: [{ itemIdentifier: "2" }] })
     expect(lines).toMatchObject([{ requestId: "2", message: "no 2" }])
+    expect(seen).toEqual(["good starts", "good ends", "bad starts", "good starts", "good ends"])
+
+    // Those after a failed message have to wait, or they would overtake it.
+    seen.length = 0
+    const inOrder = Records.map((item) => ({ ...item, eventSourceARN: `${queueArn}.fifo` }))
+    expect(await handler(legacy)({ Records: inOrder })).toEqual({
+      batchItemFailures: [{ itemIdentifier: "2" }, { itemIdentifier: "3" }],
+    })
+    expect(seen).toEqual(["good starts", "good ends", "bad starts"])
   })
 
   it("checks the options of its triggers", () => {

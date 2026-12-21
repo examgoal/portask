@@ -100,16 +100,13 @@ export async function planDeploy(options: DeployOptions, pause?: (ms: number) =>
   const existing = new Map(deployed.map((item) => [item.name, item]))
   for (const { desired } of built) assertUsable(existing.get(desired.name), desired, target)
 
-  const wanted = describeConnections(built, cloud, (name) => {
-    const current = existing.get(name)
-    return !current?.hasAlias
-  })
+  const wanted = describeConnections(built, cloud)
   const names = new Set(built.map(({ desired }) => desired.name))
   const [api, ...others] = await Promise.all([
-    planApi(cloud, wanted.http, http?.cors),
-    planTopics(cloud, topics, wanted.subscriptions),
+    planApi(cloud, wanted.http, http?.cors, existing),
+    planTopics(cloud, topics, wanted.subscriptions, existing),
     planQueues(cloud, wanted.queues, wanted.mappings, names, prune),
-    planRules(cloud, wanted.rules),
+    planRules(cloud, wanted.rules, existing),
   ])
   const parts = join([...others, api])
 
@@ -122,9 +119,11 @@ export async function planDeploy(options: DeployOptions, pause?: (ms: number) =>
   let roleArn = role?.arn
   const roleFor = (desired: DesiredFunction) => desired.role ?? roleArn!
 
+  // Functions that left the project still work off their queues, and unfinished runs still publish.
+  const keeps = (kind: Change["kind"]) => !prune && parts.leftovers.some(({ change }) => change.kind === kind)
   const needs = {
-    topics: topics.length > 0,
-    queues: wanted.queues.length > 0,
+    topics: topics.length > 0 || keeps("topic"),
+    queues: wanted.queues.length > 0 || keeps("queue"),
     queueArns: wanted.mappings.map(({ queueArn }) => queueArn),
   }
   const roleStep = planRole(cloud, target, role, built, needs, (arn) => (roleArn = arn))
@@ -184,14 +183,17 @@ export async function planDestroy(
   assertTarget(target)
   const cloud = await Cloud.connect(clients, target, pause)
   // A project that wants nothing: then all of it is left over.
-  const [functions, role, schedules, ...services] = await Promise.all([
+  const [functions, role, schedules] = await Promise.all([
     cloud.listFunctions(),
     cloud.getRole(),
     cloud.listSchedules(),
-    planTopics(cloud, [], []),
+  ])
+  const existing = new Map(functions.map((item) => [item.name, item]))
+  const services = await Promise.all([
+    planTopics(cloud, [], [], existing),
     planQueues(cloud, [], [], new Set(), true),
-    planRules(cloud, []),
-    planApi(cloud, [], undefined),
+    planRules(cloud, [], existing),
+    planApi(cloud, [], undefined, existing),
   ])
   const parts = join(services)
   const ours = functions.filter(({ tags }) => isOurs(tags, target))
@@ -237,7 +239,7 @@ export async function planDestroy(
 }
 
 /** Sorts the functions by the AWS service that calls them. */
-function describeConnections(built: readonly Built[], cloud: Cloud, isNew: (name: string) => boolean) {
+function describeConnections(built: readonly Built[], cloud: Cloud) {
   const http: HttpFunction[] = []
   const subscriptions: DesiredSubscription[] = []
   const queues: DesiredQueueFunction[] = []
@@ -245,12 +247,11 @@ function describeConnections(built: readonly Built[], cloud: Cloud, isNew: (name
   const rules: DesiredRule[] = []
   for (const { definition: fn, desired } of built) {
     if (!isFunction(fn)) continue
-    const base = { desired, isNew: isNew(desired.name) }
-    if (fn.kind === "http") http.push({ ...base, fn })
+    if (fn.kind === "http") http.push({ desired, fn })
     if (fn.kind === "queue") queues.push({ desired, fn })
     if (fn.kind === "subscriber") {
       const topicArn = cloud.arn("sns", topicName(cloud.target, (fn.topic as AnyTopic).id))
-      subscriptions.push({ ...base, topicArn })
+      subscriptions.push({ desired, topicArn })
     }
     if (fn.kind !== "fn" || !fn.on) continue
     const source = sourceOf(fn.on)
@@ -260,8 +261,8 @@ function describeConnections(built: readonly Built[], cloud: Cloud, isNew: (name
       const instead = source.kind === "topic" ? "topic and subscribe" : "queue"
       throw new PortaskError(`Function "${fn.id}" uses the ARN of something portask manages. Use ${instead} for that.`)
     }
-    if (source.kind === "rule") rules.push({ ...base, ...source })
-    if (source.kind === "topic") subscriptions.push({ ...base, topicArn: source.arn })
+    if (source.kind === "rule") rules.push({ desired, ...source })
+    if (source.kind === "topic") subscriptions.push({ desired, topicArn: source.arn })
     if (source.kind === "queue") mappings.push({ desired, queueArn: source.arn, batchSize: source.batchSize })
   }
   return { http, subscriptions, queues, mappings, rules }

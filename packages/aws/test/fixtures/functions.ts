@@ -18,7 +18,20 @@ export const jobs = queue({
   retry: { maxAttempts: 3 },
   run: () => {},
 })
-export const jobsFaster = queue({ id: "jobs", schema: unchecked<{ id: string }>(), batchSize: 1, run: () => {} })
+export const jobsFaster = queue({
+  id: "jobs",
+  schema: unchecked<{ id: string }>(),
+  batchSize: 1,
+  retry: { maxAttempts: 8 },
+  run: () => {},
+})
+export const jobsShorter = queue({
+  id: "jobs",
+  schema: unchecked<{ id: string }>(),
+  platform: { aws: { timeout: 10 } },
+  retry: false,
+  run: () => {},
+})
 export const upload = fn({ id: "upload", on: s3({ bucket: "photos", prefix: "in/", suffix: ".jpg" }), run: () => {} })
 export const uploadElsewhere = fn({
   id: "upload",

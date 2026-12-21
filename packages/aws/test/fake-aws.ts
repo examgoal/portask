@@ -30,6 +30,8 @@ export class FakeAws {
   /** Lets AWS services call a function: the source ARNs by function. */
   permissions = new Map<string, Map<string, string>>()
   mappings = new Map<string, Record<string, any>>()
+  /** Read on their own, because Lambda doesn't list them with the mappings. */
+  mappingTags = new Map<string, Record<string, string>>()
   topics = new Map<string, Record<string, string>>()
   subscriptions = new Map<string, { TopicArn: string; Protocol: string; Endpoint: string }>()
   queues = new Map<string, { attributes: Record<string, string>; tags: Record<string, string> }>()
@@ -86,7 +88,19 @@ export class FakeAws {
         ...(index + 1 < all.length && { NextMarker: String(index + 1) }),
       }
     },
-    ListTags: ({ Resource }) => ({ Tags: this.#function(Resource.split(":")[6])!.tags }),
+    ListTags: ({ Resource }) => {
+      const [, , , , , kind, name] = Resource.split(":")
+      if (kind === "function") return { Tags: this.#function(name)!.tags }
+      return { Tags: this.mappingTags.get(name) ?? {} }
+    },
+    GetPolicy: ({ FunctionName, Qualifier }) => {
+      if (Qualifier !== "live" || !this.#function(FunctionName)!.alias) fail("ResourceNotFoundException")
+      const statements = this.permissions.get(FunctionName)
+      if (!statements?.size) fail("ResourceNotFoundException")
+      return {
+        Policy: JSON.stringify({ Version: "2012-10-17", Statement: [...statements!.keys()].map((Sid) => ({ Sid })) }),
+      }
+    },
     GetFunctionConfiguration: ({ FunctionName, Qualifier }) => {
       const { latest, versions, alias } = this.#function(FunctionName)!
       if (Qualifier === undefined) return latest
@@ -210,7 +224,7 @@ export class FakeAws {
     AddPermission: ({ FunctionName, Qualifier, StatementId, Principal, SourceArn }) => {
       if (Qualifier !== "live" || !this.#function(FunctionName)!.alias) fail("ResourceNotFoundException")
       const statements = this.permissions.get(FunctionName) ?? new Map()
-      if (statements.has(StatementId)) fail("ResourceConflictException")
+      if (statements.has(StatementId)) fail("ResourceConflictException", "The statement id provided already exists.")
       this.permissions.set(FunctionName, statements.set(StatementId, `${Principal} ${SourceArn}`))
     },
     RemovePermission: ({ FunctionName, StatementId }) => {
@@ -218,13 +232,17 @@ export class FakeAws {
       if (!this.permissions.get(FunctionName)?.delete(StatementId)) fail("ResourceNotFoundException")
     },
     ListEventSourceMappings: () => ({ EventSourceMappings: [...this.mappings.values()] }),
-    CreateEventSourceMapping: ({ FunctionName, ...rest }) => {
-      const queue = this.queues.get(rest.EventSourceArn.split(":").at(-1))
-      if (!queue && rest.EventSourceArn.includes("shop_")) fail("InvalidParameterValueException", "No such queue")
+    CreateEventSourceMapping: ({ FunctionName, Tags, ...rest }) => {
+      this.#checkMapping(FunctionName, rest.EventSourceArn)
       const UUID = this.#id("mapping-")
-      this.mappings.set(UUID, { UUID, FunctionArn: FunctionName, State: "Enabled", ...rest })
+      this.addMapping({ UUID, FunctionArn: FunctionName, ...rest })
+      this.mappingTags.set(UUID, Tags)
     },
-    UpdateEventSourceMapping: ({ UUID, FunctionName, ...rest }) => void Object.assign(this.mappings.get(UUID)!, rest),
+    UpdateEventSourceMapping: ({ UUID, FunctionName, ...rest }) => {
+      const mapping = this.mappings.get(UUID)!
+      this.#checkMapping(FunctionName, mapping.EventSourceArn)
+      Object.assign(mapping, rest)
+    },
     DeleteEventSourceMapping: ({ UUID }) => void this.mappings.delete(UUID),
 
     ListTopics: ({ NextToken }) => {
@@ -254,7 +272,9 @@ export class FakeAws {
       if (![...(this.permissions.get(name)?.values() ?? [])].includes(`sns.amazonaws.com ${input.TopicArn}`)) {
         fail("InvalidParameterException", "Endpoint is not reachable")
       }
-      this.subscriptions.set(this.#id("subscription-"), input)
+      const isSame = (item: { TopicArn: string; Endpoint: string }) =>
+        item.TopicArn === input.TopicArn && item.Endpoint === input.Endpoint
+      if (![...this.subscriptions.values()].some(isSame)) this.subscriptions.set(this.#id("subscription-"), input)
     },
     Unsubscribe: ({ SubscriptionArn }) => void this.subscriptions.delete(SubscriptionArn),
 
@@ -263,6 +283,12 @@ export class FakeAws {
         .filter((name) => name.startsWith(QueueNamePrefix))
         .map((name) => `https://sqs.${REGION}.amazonaws.com/${ACCOUNT}/${name}`),
     }),
+    GetQueueUrl: ({ QueueName }) => {
+      const QueueUrl = `https://sqs.${REGION}.amazonaws.com/${ACCOUNT}/${QueueName}`
+      this.#queue(QueueUrl)
+      return { QueueUrl }
+    },
+    TagQueue: ({ QueueUrl, Tags }) => void Object.assign(this.#queue(QueueUrl)!.tags, Tags),
     GetQueueAttributes: ({ QueueUrl }) => ({ Attributes: this.#queue(QueueUrl)!.attributes }),
     ListQueueTags: ({ QueueUrl }) => ({ Tags: this.#queue(QueueUrl)!.tags }),
     CreateQueue: ({ QueueName, Attributes, tags }) => {
@@ -328,7 +354,7 @@ export class FakeAws {
     },
     CreateRoute: ({ ApiId, ...rest }) => {
       const { routes } = this.#api(ApiId)!
-      if (routes.some(({ RouteKey }) => RouteKey === rest.RouteKey)) fail("ConflictException")
+      if (routes.some(({ RouteKey }) => RouteKey === rest.RouteKey)) fail("ConflictException", "Route already exists")
       routes.push({ ...rest, RouteId: this.#id("route") })
     },
     UpdateRoute: ({ ApiId, RouteId, ...rest }) =>
@@ -345,10 +371,33 @@ export class FakeAws {
   #ruleArn = (name: string, bus: string) =>
     `arn:aws:events:${REGION}:${ACCOUNT}:rule/${bus === "default" ? "" : `${bus}/`}${name}`
 
+  /** A mapping as Lambda lists it, for one that a test makes by hand too. */
+  addMapping(mapping: { UUID: string; FunctionArn: string; EventSourceArn: string; [setting: string]: unknown }) {
+    const EventSourceMappingArn = `arn:aws:lambda:${REGION}:${ACCOUNT}:event-source-mapping:${mapping.UUID}`
+    this.mappings.set(mapping.UUID, { State: "Enabled", EventSourceMappingArn, ...mapping })
+  }
+
+  #checkMapping(functionArn: string, queueArn: string) {
+    const queue = this.queues.get(queueArn.split(":").at(-1)!)
+    if (!queue) return fail("InvalidParameterValueException", "SQS Error Code: AWS.SimpleQueueService.NonExistentQueue")
+    const visibility = Number(queue.attributes.VisibilityTimeout ?? 30)
+    const { Timeout } = this.#function(functionArn.split(":")[6]!)!.latest
+    if (visibility >= Timeout) return
+    fail(
+      "InvalidParameterValueException",
+      `Queue visibility timeout: ${visibility} seconds is less than Function timeout: ${Timeout} seconds`,
+    )
+  }
+
   #redrive({ RedrivePolicy, ...rest }: Record<string, string>): Record<string, string> {
     if (!RedrivePolicy) return rest
     const { deadLetterTargetArn, maxReceiveCount } = JSON.parse(RedrivePolicy)
-    if (!this.queues.has(deadLetterTargetArn.split(":").at(-1))) fail("InvalidParameterValue", "No dead letter queue")
+    if (!this.queues.has(deadLetterTargetArn.split(":").at(-1))) {
+      fail(
+        "InvalidParameterValue",
+        "Value for parameter RedrivePolicy is invalid. Reason: Dead letter target does not exist.",
+      )
+    }
     return {
       ...rest,
       RedrivePolicy: `{"maxReceiveCount":"${maxReceiveCount}","deadLetterTargetArn":"${deadLetterTargetArn}"}`,

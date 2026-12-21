@@ -123,18 +123,23 @@ import { fn } from "portask"
 export const onLegacyJob = fn({
   id: "on-legacy-job",
   on: sqs({ queueArn: "arn:aws:sqs:eu-west-1:123456789012:legacy-jobs" }),
+  platform: { aws: { timeout: 30 } },
   run: async ({ body, attempt }, ctx) => ctx.log.info("Job", { body, attempt }),
 })
 ```
 
-`body` is text. If `run` throws, the message comes back, as the queue's own settings say. Set its visibility timeout to at
-least six times the function's `timeout`, and give it a dead letter queue. For new queues, use
+`body` is text. If `run` throws, the message comes back, as the queue's own settings say, so give the queue a dead letter queue.
+Messages are handled one after the other. In a FIFO queue, those after a failed one wait for it.
+
+The queue's **visibility timeout** must not be shorter than the function's `timeout`, or the deploy refuses. SQS has 30 seconds by
+default, and functions 60. AWS recommends six times the function's `timeout`. For new queues, use
 [`queue`](/portask/functions/queues/).
 
 ### Something else
 
 Anything that can invoke a Lambda function can start an `fn` without `on`. Point it at the `live` alias of
-`<app>_<stage>_<id>`. The event it sends is checked against `input`.
+`<app>_<stage>_<id>`. The event it sends is checked against `input`. A deploy leaves subscriptions and triggers alone that you
+made yourself.
 
 ## When an event fails
 

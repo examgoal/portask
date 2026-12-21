@@ -20,7 +20,7 @@ import {
 import type { AnyHttp, HttpConfig } from "portask"
 import { CORS_METHODS, corsHeaders } from "portask/adapter"
 import { resourcePrefix } from "../naming.ts"
-import type { Cloud } from "./cloud.ts"
+import { type Cloud, type ExistingFunction, permissionId } from "./cloud.ts"
 import { type DesiredFunction, isOurs, resourceGroup, tagsFor } from "./desired.ts"
 import { allPages, ifAllowed, orMissing, type Part, type Step, sameJson } from "./steps.ts"
 
@@ -29,6 +29,7 @@ const PRINCIPAL = "apigateway.amazonaws.com"
 /** The longest that API Gateway waits for a function. */
 const TIMEOUT_MS = 30_000
 const CORS_MAX_AGE_S = 3_600
+const CONFLICT_WAIT_MS = 30_000
 
 interface ExistingApi {
   api: Api
@@ -40,8 +41,6 @@ interface ExistingApi {
 export interface HttpFunction {
   desired: DesiredFunction
   fn: AnyHttp
-  /** The function is being made, so it has no permissions yet. */
-  isNew: boolean
 }
 
 /** One HTTP API for the whole stage, so that its address never changes. */
@@ -49,6 +48,7 @@ export async function planApi(
   cloud: Cloud,
   functions: readonly HttpFunction[],
   cors: HttpConfig["cors"],
+  deployed: ReadonlyMap<string, ExistingFunction>,
 ): Promise<Part & { url: () => string | undefined }> {
   const needed = functions.length > 0
   const client = cloud.clients.api
@@ -58,7 +58,16 @@ export async function planApi(
   const url = () => (needed ? api?.ApiEndpoint : undefined)
 
   const none: Part = { resources: [], connections: [], disconnections: [], leftovers: [] }
-  const uriOf = ({ name }: DesiredFunction) => cloud.integrationUri(name)
+  const reaches = (integration: Integration | undefined, { name }: DesiredFunction) =>
+    integration?.IntegrationUri?.includes(cloud.aliasArn(name)) ?? false
+  const callersOf = (ApiId: string) => cloud.arn("execute-api", `${ApiId}/*`)
+  /** Changes deploy the API by themselves, and API Gateway refuses others until that is done. */
+  const change = <T>(run: () => Promise<T>) =>
+    cloud.retryWhile(
+      ({ name, message }, waited) =>
+        name === "ConflictException" && !/already exists/i.test(message) && waited < CONFLICT_WAIT_MS,
+      run,
+    )
   const ours = cloud.functionArn(resourcePrefix(cloud.target))
   const integrationOf = (route: Route) =>
     existing?.integrations.find(({ IntegrationId }) => route.Target === `integrations/${IntegrationId}`)
@@ -66,33 +75,39 @@ export async function planApi(
   // Routes that were added by hand, for something else, stay.
   const routes = (existing?.routes ?? []).filter((route) => integrationOf(route)?.IntegrationUri?.includes(ours))
   const matched = new Set<Route>()
-  const connections = functions.map(({ desired, fn, isNew }): Step => {
+  const connections = functions.map(({ desired, fn }): Step => {
     const key = routeKey(fn)
     const route = routes.find(({ RouteKey }) => shapeOf(RouteKey!) === shapeOf(key))
     if (route) matched.add(route)
-    const same = route?.RouteKey === key && integrationOf(route)?.IntegrationUri === uriOf(desired)
-    const change = { kind: "route" as const, name: key, note: desired.id }
-    if (same && !isNew) return { change: { ...change, action: "keep" } }
+    const same = route?.RouteKey === key && reaches(integrationOf(route), desired)
+    const isAllowed =
+      existing && deployed.get(desired.name)?.permissions.has(permissionId(PRINCIPAL, callersOf(existing.api.ApiId!)))
+    const item = { kind: "route" as const, name: key, note: desired.id }
+    if (same && isAllowed) return { change: { ...item, action: "keep" } }
     return {
-      change: { ...change, action: route ? "update" : "create" },
+      change: { ...item, action: route ? "update" : "create" },
       async run() {
         const ApiId = api!.ApiId!
-        await cloud.permit(desired.name, PRINCIPAL, cloud.arn("execute-api", `${ApiId}/*`))
-        let id = existing?.integrations.find(({ IntegrationUri }) => IntegrationUri === uriOf(desired))?.IntegrationId
+        await cloud.permit(desired.name, PRINCIPAL, callersOf(ApiId))
+        let id = existing?.integrations.find((integration) => reaches(integration, desired))?.IntegrationId
         id ??= (
-          await client.send(
-            new CreateIntegrationCommand({
-              ApiId,
-              IntegrationType: "AWS_PROXY",
-              IntegrationUri: uriOf(desired),
-              PayloadFormatVersion: "2.0",
-              TimeoutInMillis: TIMEOUT_MS,
-            }),
+          await change(() =>
+            client.send(
+              new CreateIntegrationCommand({
+                ApiId,
+                IntegrationType: "AWS_PROXY",
+                IntegrationUri: cloud.integrationUri(desired.name),
+                PayloadFormatVersion: "2.0",
+                TimeoutInMillis: TIMEOUT_MS,
+              }),
+            ),
           )
         ).IntegrationId
         const settings = { ApiId, RouteKey: key, Target: `integrations/${id}` }
-        if (route) await client.send(new UpdateRouteCommand({ ...settings, RouteId: route.RouteId! }))
-        else await client.send(new CreateRouteCommand(settings))
+        await change(async () => {
+          if (route) await client.send(new UpdateRouteCommand({ ...settings, RouteId: route.RouteId! }))
+          else await client.send(new CreateRouteCommand(settings))
+        })
       },
     }
   })
@@ -101,24 +116,26 @@ export async function planApi(
     .filter((route) => !matched.has(route))
     .map((route): Step => {
       const integration = integrationOf(route)!
-      const isUsed = functions.some(({ desired }) => uriOf(desired) === integration.IntegrationUri)
+      const isUsed = functions.some(({ desired }) => reaches(integration, desired))
       return {
         change: { action: "delete", kind: "route", name: route.RouteKey! },
         async run() {
           const ApiId = api!.ApiId!
-          await orMissing(client.send(new DeleteRouteCommand({ ApiId, RouteId: route.RouteId! })))
+          await change(() => orMissing(client.send(new DeleteRouteCommand({ ApiId, RouteId: route.RouteId! }))))
           if (isUsed) return
           const { IntegrationId } = integration
-          await orMissing(client.send(new DeleteIntegrationCommand({ ApiId, IntegrationId: IntegrationId! })))
+          await change(() =>
+            orMissing(client.send(new DeleteIntegrationCommand({ ApiId, IntegrationId: IntegrationId! }))),
+          )
         },
       }
     })
   if (!needed) {
     if (!existing) return { ...none, url }
     const { ApiId } = existing.api
-    const change = { action: "delete", kind: "api", name, note: "its address is lost for good" } as const
-    const run = async () => void (await orMissing(client.send(new DeleteApiCommand({ ApiId: ApiId! }))))
-    return { ...none, disconnections, leftovers: [{ change, run }], url }
+    const item = { action: "delete", kind: "api", name, note: "its address is lost for good" } as const
+    const run = async () => void (await change(() => orMissing(client.send(new DeleteApiCommand({ ApiId: ApiId! })))))
+    return { ...none, disconnections, leftovers: [{ change: item, run }], url }
   }
 
   const wantedCors = cors && {
@@ -130,7 +147,7 @@ export async function planApi(
   }
   const sameCors = wantedCors
     ? sameJson(
-        JSON.stringify({ AllowCredentials: false, ...existing?.api.CorsConfiguration }),
+        JSON.stringify({ AllowCredentials: false, ...withoutEmptyLists(existing?.api.CorsConfiguration) }),
         JSON.stringify(wantedCors),
       )
     : !existing?.api.CorsConfiguration
@@ -190,6 +207,10 @@ async function readApi({ clients: { api: client }, target }: Cloud): Promise<Exi
   ])
   return { api, hasStage: stage !== undefined, routes, integrations }
 }
+
+/** Leaves out the settings that nobody made, which AWS may list as empty. */
+const withoutEmptyLists = (settings: object | undefined): object =>
+  Object.fromEntries(Object.entries(settings ?? {}).filter(([, value]) => !Array.isArray(value) || value.length > 0))
 
 const routeKey = ({ route }: AnyHttp): string => (route === "*" ? "$default" : route)
 

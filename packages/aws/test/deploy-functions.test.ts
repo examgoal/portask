@@ -7,47 +7,26 @@ import { promisify } from "node:util"
 import { unzipSync } from "fflate"
 import { type AnyFunction, http, queue, subscribe, topic, unchecked } from "portask"
 import { beforeEach, describe, expect, it } from "vitest"
-import { type DeployOptions, planDeploy, planDestroy } from "../src/deploy/index.ts"
+import { planDestroy } from "../src/deploy/index.ts"
 import { sns } from "../src/events.ts"
-import { FakeAws } from "./fake-aws.ts"
-import * as fixtures from "./fixtures/functions.ts"
+import {
+  all,
+  api,
+  arn,
+  byName,
+  cloud,
+  deploy,
+  file,
+  newAccount,
+  pick,
+  plan,
+  routes,
+  summary,
+  target,
+} from "./deploying.ts"
 import { hello } from "./fixtures/tasks.ts"
 
-const target = { app: "shop", stage: "prod" }
-const file = path.join(import.meta.dirname, "fixtures/functions.ts")
-const byName: { [K in keyof typeof fixtures]: (typeof fixtures)[K] } = { ...fixtures }
-const pick = (...names: (keyof typeof fixtures)[]) =>
-  names.map((exportName) => ({ file, exportName, fn: byName[exportName] as AnyFunction }))
-const all = ["getOrder", "rest", "receipt", "jobs", "upload", "alarm", "legacy", "report"] as const
-const topics = [fixtures.paid]
-
-let cloud: FakeAws
-const plan = (options: Partial<DeployOptions>) =>
-  planDeploy(
-    { target, root: path.dirname(import.meta.dirname), topics, clients: cloud.clients, ...options },
-    async () => {},
-  )
-const deploy = async (options: Partial<DeployOptions>) => {
-  const next = await plan(options)
-  await next.apply()
-  return next
-}
-const summary = (changes: { action: string; kind: string; name: string }[]) =>
-  changes.filter(({ action }) => action !== "keep").map(({ action, kind, name }) => `${action} ${kind} ${name}`)
-const arn = (name: string) => `arn:aws:lambda:eu-west-1:123456789012:function:shop_prod_${name}:live`
-const api = () => [...cloud.apis.values()][0]!
-/** Which function each route reaches. */
-const routes = () =>
-  Object.fromEntries(
-    api().routes.map(({ RouteKey, Target }) => {
-      const { IntegrationUri } = api().integrations.find((item) => Target === `integrations/${item.IntegrationId}`)
-      return [RouteKey, /function:shop_prod_(.+):live\/invocations$/.exec(IntegrationUri)![1]]
-    }),
-  )
-
-beforeEach(() => {
-  cloud = new FakeAws()
-})
+beforeEach(newAccount)
 
 describe("deploying functions", () => {
   it("creates everything that calls them, in an order that works", async () => {
@@ -94,7 +73,7 @@ describe("deploying functions", () => {
     ])
     expect(cloud.queues.get("shop_prod_jobs")!.attributes).toMatchObject({
       VisibilityTimeout: "360",
-      RedrivePolicy: expect.stringContaining('"maxReceiveCount":"3"'),
+      RedrivePolicy: expect.stringContaining('"maxReceiveCount":"5"'),
     })
     expect(cloud.queues.has("shop_prod_jobs-dead")).toBe(true)
     expect([...cloud.mappings.values()]).toMatchObject([
@@ -215,7 +194,7 @@ describe("deploying functions", () => {
       "update queue trigger shop_prod_jobs",
     ])
     expect([...cloud.mappings.values()]).toMatchObject([{ BatchSize: 1, ScalingConfig: {} }])
-    expect(cloud.queues.get("shop_prod_jobs")!.attributes.RedrivePolicy).toContain('"maxReceiveCount":"5"')
+    expect(cloud.queues.get("shop_prod_jobs")!.attributes.RedrivePolicy).toContain('"maxReceiveCount":"8"')
   })
 
   it("moves a rule to another bus, and takes its permission along", async () => {
@@ -249,52 +228,16 @@ describe("deploying functions", () => {
     // What is still in the queue gets done.
     expect([...cloud.mappings.values()]).toMatchObject([{ FunctionArn: arn("jobs") }])
 
+    // For that, Lambda has to be allowed to read the queue.
+    const role = () => decodeURIComponent(cloud.roles.get("shop_prod_eu-west-1")!.policy)
+    expect(role()).toContain("arn:aws:sqs:eu-west-1:123456789012:shop_prod_*")
+    expect(role()).toContain("arn:aws:sns:eu-west-1:123456789012:shop_prod_*")
+
     await deploy({ topics: [], functions: pick("report"), prune: true })
     expect([...cloud.functions.keys()]).toEqual(["shop_prod_report"])
-    expect([cloud.mappings, cloud.topics, cloud.queues, cloud.apis].map(({ size }) => size)).toEqual([0, 0, 0, 0])
-  })
-
-  it("connects a function again after someone deleted it", async () => {
-    await deploy({ functions: pick("receipt", "getOrder") })
-    for (const name of ["shop_prod_receipt", "shop_prod_get-order"]) {
-      cloud.functions.delete(name)
-      cloud.permissions.delete(name)
-    }
-    await deploy({ functions: pick("receipt", "getOrder") })
-    expect(cloud.permissions.get("shop_prod_receipt")!.size).toBe(1)
-    expect(cloud.permissions.get("shop_prod_get-order")!.size).toBe(1)
-    expect(api().routes).toHaveLength(1)
-  })
-
-  it.each([
-    ["CreateStage", pick("getOrder")],
-    ["CreateRoute", pick("getOrder")],
-    ["CreateQueue", pick("jobs")],
-    ["Subscribe", pick("receipt")],
-    ["PutTargets", pick("upload")],
-    ["AddPermission", pick("receipt", "getOrder")],
-  ])("continues a deploy that stopped at %s", async (command, functions) => {
-    const works = cloud.handlers[command]!
-    cloud.handlers[command] = () => {
-      throw new Error("connection lost")
-    }
-    await expect(deploy({ functions })).rejects.toThrow("connection lost")
-    cloud.handlers[command] = works
-    await deploy({ functions })
-    expect(summary((await plan({ functions })).changes)).toEqual([])
-    expect(cloud.apis.size).toBeLessThanOrEqual(1)
-    expect(cloud.subscriptions.size).toBeLessThanOrEqual(1)
-  })
-
-  it("waits when a queue's name was used a moment ago", async () => {
-    let refusals = 2
-    const { CreateQueue } = cloud.handlers
-    cloud.handlers.CreateQueue = (input) => {
-      if (refusals-- > 0) throw Object.assign(new Error("wait"), { name: "QueueDeletedRecently" })
-      return CreateQueue!(input)
-    }
-    await deploy({ functions: pick("jobs") })
-    expect(cloud.queues.size).toBe(2)
+    expect([cloud.mappings, cloud.topics, cloud.apis].map(({ size }) => size)).toEqual([0, 0, 0])
+    expect([...cloud.queues.keys()]).toEqual(["legacy"])
+    expect(role()).not.toMatch(/arn:aws:(sqs|sns)/)
   })
 
   it("needs no access to other services for a project of only tasks", async () => {
@@ -346,7 +289,6 @@ describe("deploying functions", () => {
   it("destroys all of it, and nothing else", async () => {
     await deploy({ functions: pick(...all) })
     cloud.topics.set("arn:aws:sns:eu-west-1:123456789012:other", {})
-    cloud.queues.set("other", { attributes: {}, tags: {} })
     const { changes, apply } = await planDestroy({ target, clients: cloud.clients }, async () => {})
     expect(changes.every(({ action }) => action === "delete")).toBe(true)
     await apply()
@@ -354,7 +296,7 @@ describe("deploying functions", () => {
     for (const left of [functions, roles, groups, mappings, rules, apis, subscriptions]) expect(left.size).toBe(0)
     expect([...cloud.topics.keys(), ...cloud.queues.keys()]).toEqual([
       "arn:aws:sns:eu-west-1:123456789012:other",
-      "other",
+      "legacy",
     ])
   })
 })

@@ -23,6 +23,7 @@ import {
   DeleteFunctionCommand,
   type FunctionConfiguration,
   GetFunctionConfigurationCommand,
+  GetPolicyCommand,
   LambdaClient,
   ListDurableExecutionsByFunctionCommand,
   ListEventSourceMappingsCommand,
@@ -57,6 +58,7 @@ import {
   type DesiredFunction,
   type DesiredSchedule,
   functionArn,
+  isOurs,
   RUNTIME,
   resourceGroup,
   roleName,
@@ -109,6 +111,8 @@ export interface ExistingFunction {
   deleting: boolean
   /** Lambda could not create it, for example because of a wrong subnet. It can't be repaired. */
   broken: boolean
+  /** What may call its live alias, by `permissionId`. Not read for tasks, which nothing but a role calls. */
+  permissions: ReadonlySet<string>
 }
 
 export interface ExistingSchedule {
@@ -127,6 +131,8 @@ export interface ExistingMapping {
   queueArn: string
   batchSize: number
   concurrency: number | undefined
+  /** Made by a deploy, and not by hand. */
+  ours: boolean
 }
 
 export interface ExistingRole {
@@ -178,10 +184,12 @@ export class Cloud {
     const ours = found.filter(({ FunctionName }) => FunctionName?.startsWith(resourcePrefix(this.target)))
     const existing = await mapLimit(ours, async (item) => {
       const name = item.FunctionName!
-      const [tagged, current, live] = await Promise.all([
+      const durable = item.DurableConfig !== undefined
+      const [tagged, current, live, policy] = await Promise.all([
         orMissing(lambda.send(new ListTagsCommand({ Resource: item.FunctionArn! }))),
         orMissing(lambda.send(new GetFunctionConfigurationCommand({ FunctionName: name }))),
         orMissing(lambda.send(new GetFunctionConfigurationCommand({ FunctionName: name, Qualifier: ALIAS }))),
+        durable ? undefined : orMissing(lambda.send(new GetPolicyCommand({ FunctionName: name, Qualifier: ALIAS }))),
       ])
       // Deleted since it was listed.
       if (!tagged || !current) return []
@@ -189,11 +197,12 @@ export class Cloud {
       const liveFingerprint = live && readFingerprint(live.Description)
       const found: ExistingFunction = {
         name,
-        durable: item.DurableConfig !== undefined,
+        durable,
         tags,
         hasAlias: live !== undefined,
         deleting: current.State === "Deleting",
         broken: current.State === "Failed" && !live,
+        permissions: readPermissions(policy?.Policy),
         ...(liveFingerprint && { liveFingerprint }),
       }
       return [found]
@@ -204,7 +213,7 @@ export class Cloud {
   async createFunction(desired: DesiredFunction, zip: Uint8Array, roleArn: string): Promise<void> {
     const { lambda } = this.clients
     await this.#keepLogs(desired)
-    const { CodeSha256: code } = await this.#untilRoleWorks(() =>
+    const { CodeSha256: code } = await this.retryWhile(isRoleNew, () =>
       lambda.send(
         new CreateFunctionCommand({
           ...configuration(desired, roleArn),
@@ -242,7 +251,7 @@ export class Cloud {
       }),
     )
     await this.#settled(desired.name)
-    await this.#untilRoleWorks(() =>
+    await this.retryWhile(isRoleNew, () =>
       lambda.send(new UpdateFunctionConfigurationCommand(configuration(desired, roleArn))),
     )
     await this.#publish(desired, code, hasAlias)
@@ -330,18 +339,13 @@ export class Cloud {
     throw new PortaskError("Lambda did not finish setting it up in two minutes")
   }
 
-  /**
-   * A new role or permission takes a few seconds to work everywhere. Until then AWS says that the role
-   * can't be assumed, or that it lacks a permission for the function's network or encryption key.
-   */
-  async #untilRoleWorks<T>(run: () => Promise<T>): Promise<T> {
+  /** Makes a call again for as long as AWS refuses it for a reason that passes by itself. */
+  async retryWhile<T>(passes: Passes, run: () => Promise<T>): Promise<T> {
     for (let waited = 0; ; waited += RETRY_DELAY_MS) {
       try {
         return await run()
       } catch (error) {
-        const isDenied = /assume|CreateNetworkInterface|CreateGrant|permissions? to call/i
-        const notYet = isDenied.test((error as Error).message) && waited < 30_000
-        if (!notYet) throw error
+        if (!passes(error as Error, waited)) throw error
         await this.pause(RETRY_DELAY_MS)
       }
     }
@@ -382,24 +386,26 @@ export class Cloud {
   /** Lets an AWS service call a function, for one of that service's resources only. */
   async permit(name: string, service: string, sourceArn: string): Promise<void> {
     try {
-      await this.clients.lambda.send(
-        new AddPermissionCommand({
-          FunctionName: name,
-          Qualifier: ALIAS,
-          StatementId: statementId(service, sourceArn),
-          Action: "lambda:InvokeFunction",
-          Principal: service,
-          SourceArn: sourceArn,
-        }),
+      await this.retryWhile(isFunctionBusy, () =>
+        this.clients.lambda.send(
+          new AddPermissionCommand({
+            FunctionName: name,
+            Qualifier: ALIAS,
+            StatementId: permissionId(service, sourceArn),
+            Action: "lambda:InvokeFunction",
+            Principal: service,
+            SourceArn: sourceArn,
+          }),
+        ),
       )
     } catch (error) {
-      // It already has this very permission.
-      if ((error as Error).name !== "ResourceConflictException") throw error
+      // It has this very permission.
+      if (!alreadyExists(error as Error)) throw error
     }
   }
 
   async revoke(name: string, service: string, sourceArn: string): Promise<void> {
-    const StatementId = statementId(service, sourceArn)
+    const StatementId = permissionId(service, sourceArn)
     await orMissing(
       this.clients.lambda.send(new RemovePermissionCommand({ FunctionName: name, Qualifier: ALIAS, StatementId })),
     )
@@ -410,16 +416,23 @@ export class Cloud {
       const page = await this.clients.lambda.send(new ListEventSourceMappingsCommand({ ...(Marker && { Marker }) }))
       return { items: page.EventSourceMappings, next: page.NextMarker }
     })
-    const ours = this.functionArn(resourcePrefix(this.target))
-    return found
-      .filter(({ FunctionArn, State }) => FunctionArn?.startsWith(ours) && State !== "Deleting")
-      .map(({ UUID, FunctionArn, EventSourceArn, BatchSize, ScalingConfig }) => ({
-        id: UUID!,
-        functionArn: FunctionArn!,
-        queueArn: EventSourceArn ?? "",
-        batchSize: BatchSize ?? 0,
-        concurrency: ScalingConfig?.MaximumConcurrency,
-      }))
+    const prefix = this.functionArn(resourcePrefix(this.target))
+    return mapLimit(
+      found.filter(({ FunctionArn, State }) => FunctionArn?.startsWith(prefix) && State !== "Deleting"),
+      async ({ UUID, EventSourceMappingArn, FunctionArn, EventSourceArn, BatchSize, ScalingConfig }) => {
+        const tagged = await orMissing(
+          this.clients.lambda.send(new ListTagsCommand({ Resource: EventSourceMappingArn! })),
+        )
+        return {
+          id: UUID!,
+          functionArn: FunctionArn!,
+          queueArn: EventSourceArn ?? "",
+          batchSize: BatchSize ?? 0,
+          concurrency: ScalingConfig?.MaximumConcurrency,
+          ours: isOurs(tagged?.Tags ?? {}, this.target),
+        }
+      },
+    )
   }
 
   async putMapping(
@@ -435,29 +448,21 @@ export class Cloud {
       ScalingConfig: { ...(desired.concurrency !== undefined && { MaximumConcurrency: desired.concurrency }) },
     }
     if (id) {
-      await this.#unlessBusy(() => lambda.send(new UpdateEventSourceMappingCommand({ UUID: id, ...settings })))
+      await this.retryWhile(isMappingEarly, () =>
+        lambda.send(new UpdateEventSourceMappingCommand({ UUID: id, ...settings })),
+      )
       return
     }
     const Tags = tagsFor(this.target)
-    await this.#untilRoleWorks(() =>
+    await this.retryWhile(isMappingEarly, () =>
       lambda.send(new CreateEventSourceMappingCommand({ ...settings, EventSourceArn: desired.queueArn, Tags })),
     )
   }
 
   async deleteMapping(id: string): Promise<void> {
-    await this.#unlessBusy(() => orMissing(this.clients.lambda.send(new DeleteEventSourceMappingCommand({ UUID: id }))))
-  }
-
-  /** Lambda takes a while to carry out a change to a mapping, and refuses others until then. */
-  async #unlessBusy<T>(run: () => Promise<T>): Promise<T> {
-    for (let waited = 0; ; waited += RETRY_DELAY_MS) {
-      try {
-        return await run()
-      } catch (error) {
-        if ((error as Error).name !== "ResourceInUseException" || waited >= MAX_WAIT_MS) throw error
-        await this.pause(RETRY_DELAY_MS)
-      }
-    }
+    await this.retryWhile(isMappingEarly, () =>
+      orMissing(this.clients.lambda.send(new DeleteEventSourceMappingCommand({ UUID: id }))),
+    )
   }
 
   async getRole(): Promise<ExistingRole | undefined> {
@@ -581,7 +586,7 @@ export class Cloud {
         Input: JSON.stringify({ portask: 1, scheduledAt: "<aws.scheduler.scheduled-time>" }),
       },
     }
-    await this.#untilRoleWorks(() =>
+    await this.retryWhile(isRoleNew, () =>
       this.clients.scheduler.send(
         exists ? new UpdateScheduleCommand(schedule) : (new CreateScheduleCommand(schedule) as never),
       ),
@@ -628,7 +633,35 @@ export class Cloud {
   }
 }
 
-const statementId = (service: string, sourceArn: string): string =>
+/** Whether an error passes by itself, after this many milliseconds of trying. */
+type Passes = (error: Error, waited: number) => boolean
+
+/**
+ * A new role or permission takes a few seconds to work everywhere. Until then AWS says that the role
+ * can't be assumed, or that it lacks a permission for the function's network, encryption key or queue.
+ */
+const isRoleNew: Passes = ({ message }, waited) =>
+  waited < 30_000 && /assume|CreateNetworkInterface|CreateGrant|permissions? to call/i.test(message)
+
+/**
+ * Lambda refuses to change a mapping that is still being changed, or to replace one that is still
+ * being deleted. And it can take SQS a minute to tell Lambda about a new queue or its new settings.
+ */
+const isMappingEarly: Passes = (error, waited) =>
+  isRoleNew(error, waited) ||
+  (waited < MAX_WAIT_MS &&
+    (["ResourceInUseException", "ResourceConflictException"].includes(error.name) ||
+      /NonExistentQueue|visibility timeout/i.test(error.message)))
+
+/** Lambda has one error for "it exists" and "something else is changing it". */
+const alreadyExists = ({ name, message }: Error): boolean =>
+  name === "ResourceConflictException" && /already exists/i.test(message)
+
+const isFunctionBusy: Passes = (error, waited) =>
+  error.name === "ResourceConflictException" && !alreadyExists(error) && waited < MAX_WAIT_MS
+
+/** Names a permission by what it allows. That also shows which permissions were made by a deploy. */
+export const permissionId = (service: string, sourceArn: string): string =>
   `portask-${hash(`${service} ${sourceArn}`).slice(0, 32)}`
 
 function configuration(desired: DesiredFunction, roleArn: string) {
@@ -655,6 +688,11 @@ function configuration(desired: DesiredFunction, roleArn: string) {
 }
 
 const description = ({ kind, id, fingerprint }: DesiredFunction): string => `portask ${kind} ${id} [${fingerprint}]`
+
+const readPermissions = (policy: string | undefined): ReadonlySet<string> => {
+  const { Statement = [] } = JSON.parse(policy ?? "{}") as { Statement?: { Sid?: string }[] }
+  return new Set(Statement.flatMap(({ Sid }) => Sid ?? []))
+}
 
 const readFingerprint = (description: string | undefined): string | undefined =>
   /\[([0-9a-f]{32})\]$/.exec(description ?? "")?.[1]

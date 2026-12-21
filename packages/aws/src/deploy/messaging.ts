@@ -11,15 +11,17 @@ import {
   CreateQueueCommand,
   DeleteQueueCommand,
   GetQueueAttributesCommand,
+  GetQueueUrlCommand,
   ListQueuesCommand,
   ListQueueTagsCommand,
   type QueueAttributeName,
   SetQueueAttributesCommand,
+  TagQueueCommand,
 } from "@aws-sdk/client-sqs"
 import { type AnyQueue, type AnyTopic, PortaskError } from "portask"
 import { resolveRetry } from "portask/adapter"
 import { deadLetterName, queueName, resourcePrefix, topicName } from "../naming.ts"
-import type { Cloud, ExistingMapping } from "./cloud.ts"
+import { type Cloud, type ExistingFunction, type ExistingMapping, permissionId } from "./cloud.ts"
 import { type DesiredFunction, isOurs, tagsFor } from "./desired.ts"
 import { allPages, ifAllowed, mapLimit, orMissing, type Part, type Step, sameJson } from "./steps.ts"
 
@@ -32,11 +34,15 @@ const VISIBILITY_FACTOR = 6
 const MAX_VISIBILITY_S = 43_200
 /** SQS doesn't let a name be used again for a minute. */
 const REUSE_WAIT_MS = 75_000
+/** A deleted queue can look alive for a minute, so this tag says when it was deleted. */
+const DELETED_TAG = "portask:deleted"
+const DELETION_MS = 65_000
+/** SQS counts a delivery that Lambda had no room for too. With fewer, some messages would never run. */
+const MIN_RECEIVES = 5
 
 export interface DesiredSubscription {
   desired: DesiredFunction
   topicArn: string
-  isNew: boolean
 }
 
 /** Topics of the project, and the functions that listen to those or to others. */
@@ -44,6 +50,7 @@ export async function planTopics(
   cloud: Cloud,
   topics: readonly AnyTopic[],
   subscriptions: readonly DesiredSubscription[],
+  deployed: ReadonlyMap<string, ExistingFunction>,
 ): Promise<Part> {
   const client = cloud.clients.sns
   const { target } = cloud
@@ -91,7 +98,13 @@ export async function planTopics(
     }
   })
 
-  const wanted = subscriptions.map(({ desired, topicArn, isNew }) => {
+  const isAllowed = (name: string, topicArn: string) =>
+    deployed.get(name)?.permissions.has(permissionId(PRINCIPAL, topicArn)) ?? false
+  /** Subscriptions have no tags. Those made by a deploy came with a permission that has our name. */
+  const isManaged = (name: string, topicArn: string) =>
+    deployed.has(name) ? isAllowed(name, topicArn) : topicArn.startsWith(prefix)
+
+  const wanted = subscriptions.map(({ desired, topicArn }) => {
     const endpoint = cloud.aliasArn(desired.name)
     const [, , , region, , topic] = topicArn.split(":")
     if (region !== cloud.location.region) {
@@ -102,7 +115,7 @@ export async function planTopics(
     const change = { kind: "subscription" as const, name: `${topic} to ${desired.id}` }
     const current = existing.subscriptions.find((item) => item.TopicArn === topicArn && item.Endpoint === endpoint)
     const step: Step =
-      current && !isNew
+      current && isAllowed(desired.name, topicArn)
         ? { change: { ...change, action: "keep" } }
         : {
             change: { ...change, action: current ? "update" : "create" },
@@ -119,6 +132,7 @@ export async function planTopics(
     connections: wanted.map(({ step }) => step),
     disconnections: existing.subscriptions
       .filter((item) => !wanted.some((want) => want.topicArn === item.TopicArn && want.endpoint === item.Endpoint))
+      .filter(({ TopicArn, Endpoint }) => isManaged(Endpoint!.split(":")[6]!, TopicArn!))
       .map(({ TopicArn, Endpoint, SubscriptionArn }) => {
         const functionName = Endpoint!.split(":")[6]!
         const name = `${TopicArn!.split(":")[5]} to ${functionName.slice(resourcePrefix(target).length)}`
@@ -164,12 +178,13 @@ export async function planQueues(
   const client = cloud.clients.sqs
   const wanted = queues.map(({ desired, fn }) => {
     const name = queueName(target, fn.id)
+    const { maxAttempts } = resolveRetry(fn.retry)
     const attributes = {
       VisibilityTimeout: String(Math.min(desired.timeout * VISIBILITY_FACTOR, MAX_VISIBILITY_S)),
       MessageRetentionPeriod: String(RETENTION_S),
       RedrivePolicy: JSON.stringify({
         deadLetterTargetArn: cloud.arn("sqs", deadLetterName(name)),
-        maxReceiveCount: resolveRetry(fn.retry).maxAttempts,
+        maxReceiveCount: maxAttempts === 1 ? 1 : Math.max(maxAttempts, MIN_RECEIVES),
       }),
     }
     return { id: fn.id, name, dead: deadLetterName(name), attributes }
@@ -184,41 +199,49 @@ export async function planQueues(
   }
 
   const needed = queues.length + others.length > 0
-  const [existing, mappings] = await Promise.all([
+  const [found, mappings] = await Promise.all([
     ifAllowed(queues.length > 0, () => readQueues(cloud), []),
     ifAllowed(needed, () => cloud.listMappings(), []),
+    mapLimit(others, (link) => checkVisibility(cloud, link)),
   ])
+  const isGoing = ({ deletedAt }: ExistingQueue) => Date.now() - deletedAt < DELETION_MS
+  const existing = found.filter((queue) => !isGoing(queue))
+  const going = found.filter(isGoing)
   const find = (name: string) => {
     const queue = existing.find((queue) => queue.name === name)
     if (queue && !queue.ours) throw foreign("SQS queue", name)
     return queue
   }
 
+  /** SQS takes a moment to make a queue, and a minute to delete one. */
+  const isEarly = ({ name, message }: Error, waited: number) =>
+    waited < REUSE_WAIT_MS && (/QueueDeletedRecently/.test(name) || /dead letter target does not exist/i.test(message))
   const create = async (QueueName: string, Attributes: Record<string, string>) => {
-    for (let waited = 0; ; waited += 5_000) {
-      try {
-        await client.send(new CreateQueueCommand({ QueueName, Attributes, tags: tagsFor(target) }))
-        return
-      } catch (error) {
-        const { name } = error as Error
-        if (!/QueueDeletedRecently/.test(name) || waited >= REUSE_WAIT_MS) throw error
-        await cloud.pause(5_000)
-      }
-    }
+    const old = going.find(({ name }) => name === QueueName)
+    if (old && isGoing(old)) await cloud.pause(old.deletedAt + DELETION_MS - Date.now())
+    await cloud.retryWhile(isEarly, () =>
+      client.send(new CreateQueueCommand({ QueueName, Attributes, tags: tagsFor(target) })),
+    )
   }
-  const resources = wanted.map(({ name, dead, attributes }): Step => {
+  const settings = wanted.map(({ name, dead, attributes }) => {
     const [current, currentDead] = [find(name), find(dead)]
     const same = current && isDeepSame(current.attributes, attributes)
     const change = { kind: "queue" as const, name }
-    if (same && currentDead) return { change: { ...change, action: "keep" } }
-    return {
-      change: { ...change, action: current ? "update" : "create" },
-      async run() {
-        if (!currentDead) await create(dead, { MessageRetentionPeriod: String(RETENTION_S) })
-        if (!current) return create(name, attributes)
-        await client.send(new SetQueueAttributesCommand({ QueueUrl: current.url, Attributes: attributes }))
-      },
-    }
+    // The version that is live until then may need the longer time.
+    const isShorter = Number(current?.attributes.VisibilityTimeout) > Number(attributes.VisibilityTimeout)
+    const step: Step =
+      same && currentDead
+        ? { change: { ...change, action: "keep" } }
+        : {
+            change: { ...change, action: current ? "update" : "create" },
+            async run() {
+              if (!currentDead) await create(dead, { MessageRetentionPeriod: String(RETENTION_S) })
+              if (!current) return create(name, attributes)
+              const update = new SetQueueAttributesCommand({ QueueUrl: current.url, Attributes: attributes })
+              await cloud.retryWhile(isEarly, () => client.send(update))
+            },
+          }
+    return { step, isShorter }
   })
 
   const links: DesiredMapping[] = [
@@ -245,10 +268,10 @@ export async function planQueues(
   })
   const ownQueues = cloud.arn("sqs", resourcePrefix(target))
   return {
-    resources,
-    connections,
+    resources: settings.flatMap(({ step, isShorter }) => (isShorter ? [] : [step])),
+    connections: [...settings.flatMap(({ step, isShorter }) => (isShorter ? [step] : [])), ...connections],
     disconnections: mappings
-      .filter((mapping) => !links.some((link) => isLink(mapping, link)))
+      .filter((mapping) => mapping.ours && !links.some((link) => isLink(mapping, link)))
       // A function that left the project still works off its queue until both are pruned.
       .filter(({ functionArn, queueArn }) => {
         return prune || functions.has(functionArn.split(":")[6]!) || !queueArn.startsWith(ownQueues)
@@ -261,7 +284,11 @@ export async function planQueues(
       .filter(({ name, ours }) => ours && !wanted.some((queue) => queue.name === name || queue.dead === name))
       .map(({ name, url }) => ({
         change: { action: "delete", kind: "queue", name, note: "with the messages in it" },
-        run: async () => void (await orMissing(client.send(new DeleteQueueCommand({ QueueUrl: url })))),
+        async run() {
+          const Tags = { [DELETED_TAG]: String(Date.now()) }
+          await orMissing(client.send(new TagQueueCommand({ QueueUrl: url, Tags })))
+          await orMissing(client.send(new DeleteQueueCommand({ QueueUrl: url })))
+        },
       })),
   }
 }
@@ -271,6 +298,8 @@ interface ExistingQueue {
   url: string
   attributes: Partial<Record<QueueAttributeName, string>>
   ours: boolean
+  /** When a deploy deleted it. `0` if none did. */
+  deletedAt: number
 }
 
 async function readQueues({ clients: { sqs }, target }: Cloud): Promise<ExistingQueue[]> {
@@ -288,10 +317,54 @@ async function readQueues({ clients: { sqs }, target }: Cloud): Promise<Existing
     ])
     // Deleted queues are listed for up to a minute.
     if (!attributes) return []
-    const name = QueueUrl.split("/").at(-1)!
-    return [{ name, url: QueueUrl, attributes: attributes.Attributes ?? {}, ours: isOurs(tags?.Tags ?? {}, target) }]
+    const Tags = tags?.Tags ?? {}
+    return [
+      {
+        name: QueueUrl.split("/").at(-1)!,
+        url: QueueUrl,
+        attributes: attributes.Attributes ?? {},
+        ours: isOurs(Tags, target),
+        deletedAt: Number(Tags[DELETED_TAG] ?? 0),
+      },
+    ]
   })
   return found.flat()
+}
+
+/** Lambda refuses a queue that hides its messages for less time than the function may run. */
+async function checkVisibility(cloud: Cloud, { desired, queueArn }: DesiredMapping): Promise<void> {
+  const { sqs } = cloud.clients
+  const [, , , region, account, name] = queueArn.split(":")
+  const what = `Function "${desired.id}" works through the SQS queue ${name}`
+  if (region !== cloud.location.region) {
+    throw new PortaskError(
+      `${what} in ${region}, but it is deployed to ${cloud.location.region}. Both have to be in the same region.`,
+    )
+  }
+  const read = async (): Promise<Record<string, string> | undefined> => {
+    const at = await sqs.send(new GetQueueUrlCommand({ QueueName: name!, QueueOwnerAWSAccountId: account! }))
+    const AttributeNames = ["VisibilityTimeout" as const]
+    return (await sqs.send(new GetQueueAttributesCommand({ QueueUrl: at.QueueUrl!, AttributeNames }))).Attributes
+  }
+  // Without access, which a deploy doesn't need, Lambda does the checking.
+  const attributes = await ifAllowed<Record<string, string> | "hidden" | undefined>(
+    false,
+    () => orMissing(read()),
+    "hidden",
+  )
+  if (attributes === "hidden") return
+  if (!attributes) {
+    // For a queue of another account, this can also mean that it may not be seen.
+    if (account !== cloud.location.account) return
+    throw new PortaskError(`${what}, which doesn't exist`)
+  }
+  const visibility = Number(attributes.VisibilityTimeout)
+  if (desired.timeout <= visibility) return
+  throw new PortaskError(
+    `${what}, whose visibility timeout is ${visibility} seconds, but may take ${desired.timeout}. ` +
+      `Set the queue's to at least ${desired.timeout}, better ${desired.timeout * VISIBILITY_FACTOR}, ` +
+      `or the function's platform.aws.timeout to at most ${visibility}.`,
+  )
 }
 
 /** Whether a queue has these attributes. SQS writes the redrive policy in its own way. */

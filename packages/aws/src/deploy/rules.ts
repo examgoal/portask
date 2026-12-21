@@ -10,7 +10,7 @@ import {
 } from "@aws-sdk/client-eventbridge"
 import { PortaskError } from "portask"
 import { resourcePrefix } from "../naming.ts"
-import type { Cloud } from "./cloud.ts"
+import { type Cloud, type ExistingFunction, permissionId } from "./cloud.ts"
 import { type DesiredFunction, isOurs, tagsFor } from "./desired.ts"
 import { allPages, ifAllowed, mapLimit, orMissing, type Part, type Step, sameJson } from "./steps.ts"
 
@@ -23,7 +23,6 @@ export interface DesiredRule {
   pattern: Record<string, unknown>
   /** For S3, the bucket that has to send its events. */
   bucket?: string
-  isNew: boolean
 }
 
 interface ExistingRule {
@@ -35,13 +34,17 @@ interface ExistingRule {
 }
 
 /** Rules that start functions for events of S3, of other AWS services or of an event bus. */
-export async function planRules(cloud: Cloud, wanted: readonly DesiredRule[]): Promise<Part> {
+export async function planRules(
+  cloud: Cloud,
+  wanted: readonly DesiredRule[],
+  deployed: ReadonlyMap<string, ExistingFunction>,
+): Promise<Part> {
   const client = cloud.clients.events
   const existing = await ifAllowed(wanted.length > 0, () => readRules(cloud), [])
   // The rule has the name of its function, which is short enough and unique.
   const isSame = (rule: ExistingRule, { desired, bus }: DesiredRule) => rule.name === desired.name && rule.bus === bus
   const connections = wanted.map((rule): Step => {
-    const { desired, bus, bucket, isNew } = rule
+    const { desired, bus, bucket } = rule
     const { name } = desired
     const current = existing.find((candidate) => isSame(candidate, rule))
     if (current && !current.ours) {
@@ -51,9 +54,10 @@ export async function planRules(cloud: Cloud, wanted: readonly DesiredRule[]): P
     }
     const pattern = JSON.stringify(rule.pattern)
     const targetArn = cloud.aliasArn(name)
+    const isAllowed = deployed.get(name)?.permissions.has(permissionId(PRINCIPAL, ruleArn(cloud, { name, bus })))
     const note = bucket ? `S3 bucket ${bucket}, which has to send its events to EventBridge` : `event bus ${bus}`
     const change = { kind: "rule" as const, name, note }
-    if (sameJson(current?.pattern, pattern) && current?.targetArn === targetArn && !isNew) {
+    if (sameJson(current?.pattern, pattern) && current?.targetArn === targetArn && isAllowed) {
       return { change: { ...change, action: "keep" } }
     }
     return {

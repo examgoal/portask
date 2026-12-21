@@ -33,8 +33,11 @@ interface LambdaContext {
 
 type LambdaHandler = (event: any, context: LambdaContext) => Promise<unknown>
 
-/** The longest time SQS can keep a message invisible. */
-const MAX_VISIBILITY_S = 43_200
+/**
+ * SQS keeps a message invisible for 12 hours at most, counted from its delivery. This leaves out the
+ * longest time that a function can take, and some room.
+ */
+const MAX_RETRY_DELAY_S = 42_000
 /** Lambda refuses larger responses, and API Gateway then only says "Internal Server Error". */
 const MAX_RESPONSE_BYTES = 6_000_000
 
@@ -101,7 +104,7 @@ export function createFunctionHandler(fn: AnyFunction, options: FunctionHandlerO
         const isCall = event?.portask !== undefined
         if (on && !isCall) {
           if (sourceOf(on)?.kind === "queue") {
-            return consume(event.Records, async (record) => {
+            return consumeInOrder(event.Records, async (record) => {
               const host = hostFor(record.messageId)
               try {
                 for (const message of on.read({ Records: [record] })) await runEvent(fn, message, host)
@@ -144,6 +147,23 @@ async function consume(records: SqsRecord[], handle: (record: SqsRecord) => Prom
   return { batchItemFailures: failed.flat().map((itemIdentifier) => ({ itemIdentifier })) }
 }
 
+/** Handles one message after the other. In a FIFO queue, those after a failed one have to wait for it. */
+async function consumeInOrder(records: SqsRecord[], handle: (record: SqsRecord) => Promise<boolean>) {
+  const failed: SqsRecord[] = []
+  for (const [index, record] of records.entries()) {
+    if (await handle(record)) continue
+    if (!record.eventSourceARN.endsWith(".fifo")) failed.push(record)
+    else {
+      failed.push(...records.slice(index))
+      break
+    }
+  }
+  return { batchItemFailures: failed.map(({ messageId }) => ({ itemIdentifier: messageId })) }
+}
+
+/** What SQS refuses in a text, which error messages can have, such as the colors of a terminal. */
+const FORBIDDEN = /[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu
+
 /** Does what the outcome of a message asks for. Returns whether the message is done with. */
 async function settle(
   messenger: Messenger,
@@ -157,7 +177,7 @@ async function settle(
   const sqs = await import("@aws-sdk/client-sqs")
   const client = await messenger.sqs()
   if (outcome.status === "retry") {
-    const seconds = Math.min(Math.ceil(outcome.delayMs / 1_000), MAX_VISIBILITY_S)
+    const seconds = Math.min(Math.ceil(outcome.delayMs / 1_000), MAX_RETRY_DELAY_S)
     log.warn(`${error.message}. Trying again in ${seconds}s`, { error })
     // Without this the message comes back too, only later: when its visibility timeout is over.
     const change = async () =>
@@ -173,16 +193,17 @@ async function settle(
   }
   log.error(`${error.message}. Moving the message to the dead letter queue`, { error })
   try {
-    await client.send(
-      new sqs.SendMessageCommand({
-        QueueUrl: await messenger.queueUrl(deadLetters),
-        MessageBody: record.body,
-        MessageAttributes: {
-          error: { DataType: "String", StringValue: `${error.name}: ${error.message}`.slice(0, 1_000) },
-          messageId: { DataType: "String", StringValue: record.messageId },
-        },
-      }),
-    )
+    const message = { QueueUrl: await messenger.queueUrl(deadLetters), MessageBody: record.body }
+    const text = `${error.name}: ${error.message}`.slice(0, 1_000).replace(FORBIDDEN, "")
+    const MessageAttributes = {
+      error: { DataType: "String", StringValue: text },
+      messageId: { DataType: "String", StringValue: record.messageId },
+    }
+    await client.send(new sqs.SendMessageCommand({ ...message, MessageAttributes })).catch((cause) => {
+      // The message may only fit without them. The error is in the log too.
+      if (cause.$fault !== "client") throw cause
+      return client.send(new sqs.SendMessageCommand(message))
+    })
     return true
   } catch (cause) {
     // SQS moves it there by itself once it was received often enough.
@@ -230,9 +251,13 @@ export async function fromResponse(response: Response, log: Logger) {
     body: text ?? Buffer.from(body).toString("base64"),
     isBase64Encoded: text === undefined,
   }
-  if (answer.body.length <= MAX_RESPONSE_BYTES) return answer
+  // As JSON, one character takes six bytes at most, so most answers don't need measuring.
+  const isSmall = answer.body.length * 6 <= MAX_RESPONSE_BYTES
+  if (isSmall || Buffer.byteLength(JSON.stringify(answer)) <= MAX_RESPONSE_BYTES) return answer
   const size = (body.byteLength / 1_000_000).toFixed(1)
-  log.error(`The response is ${size} MB, over Lambda's limit of 6 MB. Send a link to the content instead.`)
+  log.error(
+    `The response is ${size} MB. As JSON, it is over Lambda's limit of 6 MB. Send a link to the content instead.`,
+  )
   return {
     statusCode: 500,
     headers: { "content-type": "application/json" },

@@ -44,12 +44,16 @@ For strictly one at a time per invocation, set `batchSize: 1`.
 ## When a message fails
 
 Each message of a batch succeeds or fails by itself. A failed one comes back after the delay of the retry policy.
-`NonRetryableError` gives up at once, and `RetryAfterError` chooses the delay.
+`NonRetryableError` gives up at once, and `RetryAfterError` chooses the delay. SQS allows about 11 hours at most.
 
 A message that used up its attempts, or doesn't match the schema, moves to the **dead letter queue**
 `<app>_<stage>_<id>-dead` with the error attached. It stays there for up to 14 days. Put an alarm on that queue's length. When
 the cause is fixed, move the messages back with **Start DLQ redrive** in the SQS console. Choose the original queue as a custom
 destination, because portask moves messages there itself and SQS may not know where they came from.
+
+When the function runs out of time or memory, it can't move the message itself. Then SQS does so, after `maxAttempts` deliveries
+but not before the fifth. The reason is that SQS also counts a delivery for which your account had no free Lambda concurrency, and
+such a message should get its turn. With `retry: false` it counts strictly: one delivery, whatever happens to it.
 
 ## Good to know
 

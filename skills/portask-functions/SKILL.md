@@ -141,6 +141,7 @@ export const onStop = fn({
 - `s3` needs a setting that portask doesn't make: the bucket has to **send its events to EventBridge**. Tell the user.
 - A function that writes to the bucket that starts it runs forever. Use another bucket or a prefix that doesn't match.
 - `sns({ topicArn })` and `sqs({ queueArn })` are for topics and queues that exist already. For new ones use `topic` and `queue`.
+- With `sqs`, the function's `timeout` (60 by default) can't be longer than the queue's visibility timeout (30 by default).
 - `import type {} from "@portask/aws"` somewhere in the project types `platform.aws`.
 
 ## From other code
