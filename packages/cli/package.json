@@ -1,0 +1,44 @@
+{
+  "name": "@portask/cli",
+  "version": "0.1.0",
+  "description": "The portask command: local dev server, dashboard and deploys.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "bin": {
+    "portask": "./dist/bin.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsdown && vite build",
+    "typecheck": "tsc --noEmit",
+    "typecheck:ts7": "node ../../node_modules/typescript-7/bin/tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@portask/aws": "workspace:^",
+    "chokidar": "^6.0.1",
+    "croner": "^11.2.0",
+    "esbuild": "^0.28.2",
+    "picocolors": "^1.1.1"
+  },
+  "peerDependencies": {
+    "portask": "workspace:^"
+  },
+  "devDependencies": {
+    "portask": "workspace:*",
+    "preact": "^11.3.0",
+    "vite": "^8.4.5",
+    "zod": "^4.6.7"
+  }
+}

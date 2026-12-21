@@ -1,0 +1,73 @@
+{
+  "name": "@portask/aws",
+  "version": "0.1.0",
+  "description": "AWS Lambda durable functions adapter, client and deployer for portask.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.13"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "@portask/source": "./src/index.ts",
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    },
+    "./runtime": {
+      "@portask/source": "./src/runtime/index.ts",
+      "types": "./dist/runtime.d.mts",
+      "default": "./dist/runtime.mjs"
+    },
+    "./deploy": {
+      "@portask/source": "./src/deploy/index.ts",
+      "types": "./dist/deploy.d.mts",
+      "default": "./dist/deploy.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "./runtime": {
+        "types": "./dist/runtime.d.mts",
+        "default": "./dist/runtime.mjs"
+      },
+      "./deploy": {
+        "types": "./dist/deploy.d.mts",
+        "default": "./dist/deploy.mjs"
+      },
+      "./package.json": "./package.json"
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "typecheck:ts7": "node ../../node_modules/typescript-7/bin/tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aws-sdk/client-iam": "^3.1194.0",
+    "@aws-sdk/client-lambda": "^3.1194.0",
+    "@aws-sdk/client-scheduler": "^3.1194.0",
+    "@aws-sdk/client-sts": "^3.1194.0",
+    "@aws/durable-execution-sdk-js": "^3.3.0",
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.4"
+  },
+  "peerDependencies": {
+    "portask": "workspace:^"
+  },
+  "devDependencies": {
+    "@aws/durable-execution-sdk-js-testing": "^1.4.1",
+    "portask": "workspace:*",
+    "zod": "^4.6.7"
+  }
+}

@@ -1,0 +1,499 @@
+:root {
+  --bg: #ffffff;
+  --panel: #f5f6f7;
+  --hover: #eceef0;
+  --text: #16191d;
+  --muted: #5c6570;
+  --line: #dde1e5;
+  --running: #0b63c5;
+  --waiting: #8f5400;
+  --completed: #17743f;
+  --failed: #bb2d22;
+  --failed-bg: #fdf1f0;
+  --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  color: var(--text);
+  background: var(--bg);
+  font:
+    14px / 1.5 system-ui,
+    sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111315;
+    --panel: #181b1e;
+    --hover: #22262a;
+    --text: #e7e9ec;
+    --muted: #9aa3ad;
+    --line: #2b3036;
+    --running: #62b0ff;
+    --waiting: #eeb04d;
+    --completed: #55c78c;
+    --failed: #ff8073;
+    --failed-bg: #2a1716;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+h1,
+h2,
+p,
+dl,
+dd,
+ul,
+ol,
+pre {
+  margin: 0;
+  padding: 0;
+}
+ul,
+ol {
+  list-style: none;
+}
+h1 {
+  font-size: 16px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+h2 {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+a {
+  color: inherit;
+}
+.mono,
+pre {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+h1.mono {
+  font-size: 15px;
+}
+.muted {
+  color: var(--muted);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+:focus-visible {
+  outline: 2px solid var(--running);
+  outline-offset: 1px;
+}
+pre {
+  overflow-x: auto;
+  padding: 10px 12px;
+  background: var(--panel);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.empty {
+  color: var(--muted);
+  padding: 12px 0;
+  max-width: 60ch;
+}
+
+button {
+  font: inherit;
+  padding: 4px 12px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+button:hover {
+  background: var(--hover);
+}
+button.primary {
+  color: var(--bg);
+  background: var(--text);
+  border-color: var(--text);
+}
+button.primary:hover {
+  opacity: 0.85;
+}
+button.danger {
+  color: var(--failed);
+}
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+.app {
+  display: grid;
+  height: 100vh;
+  grid-template: auto auto minmax(0, 1fr) / 220px minmax(0, 1fr);
+}
+.app.has-run {
+  grid-template-columns: 220px 340px minmax(0, 1fr);
+}
+.top {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.offline {
+  margin-left: auto;
+  color: var(--failed);
+}
+.load-error {
+  grid-column: 1 / -1;
+  padding: 12px 16px;
+  background: var(--failed-bg);
+  border-bottom: 1px solid var(--line);
+}
+.load-error pre {
+  background: none;
+  padding: 6px 0 0;
+}
+.tasks,
+.runs,
+.run {
+  grid-row: 3;
+  overflow-y: auto;
+}
+
+.tasks {
+  padding: 12px 8px;
+  border-right: 1px solid var(--line);
+}
+.tasks h2 {
+  padding: 14px 8px 4px;
+}
+.tasks a {
+  display: block;
+  padding: 5px 8px;
+  border-radius: 6px;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.tasks a:hover,
+.runs li a:hover {
+  background: var(--panel);
+}
+.tasks a[aria-current],
+.runs li a[aria-current] {
+  background: var(--hover);
+}
+.schedule {
+  display: block;
+  font-size: 12px;
+}
+
+.runs {
+  padding: 12px 8px;
+}
+.runs-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+  padding: 0 8px 8px;
+}
+.runs .empty {
+  padding-inline: 8px;
+}
+.runs li a {
+  display: grid;
+  grid-template-columns: 18px 1fr auto;
+  gap: 0 8px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 6px;
+  text-decoration: none;
+}
+.runs .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.runs .detail {
+  grid-column: 2 / -1;
+  font-size: 12px;
+}
+.time {
+  font-variant-numeric: tabular-nums;
+}
+
+.run {
+  padding: 12px 24px 48px;
+  border-left: 1px solid var(--line);
+}
+.back {
+  display: none;
+}
+.run > * {
+  max-width: 860px;
+}
+.run > h2 {
+  margin: 28px 0 8px;
+}
+.run-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+  min-height: 32px;
+}
+.run-header .actions {
+  margin-left: auto;
+}
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  margin: 12px 0;
+}
+.facts dt {
+  font-size: 12px;
+  color: var(--muted);
+}
+.facts dt[title] {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: help;
+}
+.facts dd {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.mark {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--muted);
+}
+.mark svg {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mark.running {
+  color: var(--running);
+}
+.mark.waiting {
+  color: var(--waiting);
+}
+.mark.completed {
+  color: var(--completed);
+}
+.mark.failed,
+.mark.timed-out {
+  color: var(--failed);
+}
+.spin {
+  transform-origin: 8px 8px;
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
+  }
+}
+
+/* The rail is solid where code ran and dotted where the run only waited. */
+.timeline li {
+  position: relative;
+  padding-bottom: 4px;
+}
+.timeline li::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 25px;
+  bottom: -5px;
+  border-left: 2px solid var(--line);
+}
+.timeline li.wait::before {
+  border-left-style: dotted;
+  border-color: var(--waiting);
+}
+.timeline li:last-child:not(.wait)::before {
+  display: none;
+}
+.timeline li:last-child::before {
+  bottom: 0;
+}
+.timeline ol {
+  padding: 2px 0 0 26px;
+}
+.timeline .line,
+.timeline summary {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 28px;
+  border-radius: 6px;
+}
+.timeline summary {
+  cursor: pointer;
+  list-style: none;
+}
+.timeline summary::-webkit-details-marker {
+  display: none;
+}
+.timeline summary:hover {
+  background: var(--panel);
+}
+.timeline .name {
+  overflow-wrap: anywhere;
+}
+.timeline .type {
+  font-size: 12px;
+  color: var(--muted);
+}
+.timeline .attempts {
+  font-size: 12px;
+  color: var(--waiting);
+}
+.timeline .time {
+  margin-left: auto;
+  padding-right: 6px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.timeline details > :not(summary),
+.timeline .json-form,
+.timeline .complete,
+.timeline .child {
+  margin: 4px 0 8px 24px;
+}
+.timeline .child,
+.timeline details > a {
+  display: inline-block;
+  font-size: 13px;
+}
+
+.error {
+  padding: 10px 12px;
+  background: var(--failed-bg);
+  border-radius: 6px;
+}
+.error strong {
+  color: var(--failed);
+}
+.error p {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.error .error {
+  padding: 4px 0 0;
+}
+.error pre {
+  background: none;
+  padding: 6px 0 0;
+}
+.error summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.json-form {
+  display: grid;
+  gap: 8px;
+  flex-basis: 100%;
+}
+.json-form label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.json-form textarea {
+  width: 100%;
+  padding: 8px 10px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  resize: vertical;
+}
+.form-error {
+  color: var(--failed);
+  overflow-wrap: anywhere;
+}
+
+.logs {
+  padding: 6px 12px;
+  background: var(--panel);
+  border-radius: 6px;
+}
+.logs li {
+  display: grid;
+  grid-template-columns: auto 44px 1fr;
+  gap: 10px;
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+.logs time,
+.logs .level {
+  color: var(--muted);
+}
+.logs .warn .level {
+  color: var(--waiting);
+}
+.logs .error {
+  padding: 2px 0;
+  background: none;
+}
+.logs .error .level {
+  color: var(--failed);
+}
+
+@media (max-width: 1000px) {
+  .app.has-run {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+  .app.has-run .runs {
+    display: none;
+  }
+  .back {
+    display: inline-block;
+    margin-bottom: 8px;
+  }
+}
+@media (max-width: 640px) {
+  .app,
+  .app.has-run {
+    display: block;
+    height: auto;
+  }
+  .tasks {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .run {
+    padding-inline: 16px;
+    border-left: 0;
+  }
+  .app.has-run .tasks {
+    display: none;
+  }
+}

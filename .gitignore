@@ -1,0 +1,12 @@
+node_modules
+dist
+.portask
+coverage
+*.tgz
+*.tsbuildinfo
+.DS_Store
+.env
+.env.*
+!.env.example
+.tmp
+.tmp-*

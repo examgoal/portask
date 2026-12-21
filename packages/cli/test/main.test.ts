@@ -1,0 +1,108 @@
+import { readFile } from "node:fs/promises"
+import path from "node:path"
+import { stripVTControlCharacters } from "node:util"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { toAppName } from "../src/commands/init.ts"
+import { main } from "../src/main.ts"
+import { loadProject, loadTasks } from "../src/project.ts"
+import { columns, elapsed } from "../src/ui.ts"
+import { config, makeProject } from "./helpers.ts"
+
+let output = ""
+let project: Awaited<ReturnType<typeof makeProject>>
+
+const run = async (...argv: string[]) => {
+  output = ""
+  const code = await main(argv)
+  return { code, output: stripVTControlCharacters(output) }
+}
+
+beforeEach(async () => {
+  const collect = (text: unknown) => {
+    output += text
+    return true
+  }
+  vi.spyOn(process.stdout, "write").mockImplementation(collect)
+  vi.spyOn(process.stderr, "write").mockImplementation(collect)
+  project = await makeProject({ "package.json": '{ "dependencies": { "portask": "*" } }' })
+  vi.spyOn(process, "cwd").mockReturnValue(project.root)
+})
+afterEach(async () => {
+  vi.restoreAllMocks()
+  vi.unstubAllEnvs()
+  await project.remove()
+})
+
+it("explains itself and its mistakes", async () => {
+  expect(await run()).toMatchObject({ code: 0, output: expect.stringContaining("portask deploy") })
+  expect(await run("deploy", "--help")).toMatchObject({ code: 0, output: expect.stringContaining("--dry-run") })
+  expect(await run("constructor")).toEqual({ code: 1, output: expect.stringContaining('no command "constructor"') })
+  expect(await run("runs", "--nope")).toMatchObject({ code: 1, output: expect.stringContaining("--nope") })
+  expect(await run("destroy")).toMatchObject({ code: 1, output: expect.stringContaining("Which stage?") })
+  expect(await run("dev", "--port", "x")).toMatchObject({ code: 1, output: expect.stringContaining("portask init") })
+})
+
+it("creates a project that loads, and never overwrites files", async () => {
+  vi.stubEnv("npm_config_user_agent", "npm/11.0.0 node/v22")
+  const first = await run("init", "my-shop")
+  expect(first).toMatchObject({ code: 0, output: expect.stringContaining("created portask.config.ts") })
+  expect(first.output).toContain("npm install @portask/aws\n")
+  const loaded = await loadProject(project.root)
+  expect(loaded.config.app).toBe("my-shop")
+  expect((await loadTasks(loaded)).tasks.map(({ task }) => task.id)).toEqual(["hello"])
+
+  await project.write("pnpm-lock.yaml", "")
+  expect((await run("init")).output).toContain("pnpm add @portask/aws\n")
+  expect(await run("init", "other")).toMatchObject({ code: 0, output: expect.stringContaining("already exists") })
+  expect(await readFile(path.join(project.root, "portask.config.ts"), "utf8")).toContain('"my-shop"')
+})
+
+it("checks a deploy before contacting AWS", async () => {
+  await run("init", "my-shop")
+  await project.write(
+    "portask.config.ts",
+    config.replace('app: "test"', 'app: "test", env: ["PORTASK_TEST_A", "PORTASK_TEST_B"]'),
+  )
+  vi.stubEnv("PORTASK_TEST_A", "set")
+  expect(await run("deploy", "--dry-run")).toEqual({
+    code: 1,
+    output: expect.stringContaining("Set PORTASK_TEST_B in"),
+  })
+})
+
+it("can't reach a real AWS account from these tests", async () => {
+  await run("init", "my-shop")
+  expect(await run("deploy", "--dry-run")).toEqual({ code: 1, output: expect.stringContaining("127.0.0.1:9") })
+})
+
+it("says what to do without a dev server", async () => {
+  await run("init", "my-shop")
+  vi.stubEnv("PORTASK_DEV_URL", "http://127.0.0.1:9")
+  for (const argv of [["runs"], ["trigger", "hello", '{"name":"a"}']]) {
+    expect(await run(...argv)).toMatchObject({ code: 1, output: expect.stringContaining('Is "portask dev" running?') })
+  }
+  expect(await run("trigger", "helo")).toMatchObject({
+    code: 1,
+    output: expect.stringContaining("This project has: hello"),
+  })
+  expect(await run("trigger", "hello", "{name}")).toMatchObject({
+    code: 1,
+    output: expect.stringContaining("not valid JSON"),
+  })
+})
+
+it("formats values", () => {
+  expect([5, 1_500, 61_000, 3_700_000, 200_000_000].map(elapsed)).toEqual(["5ms", "1.5s", "1m 1s", "1h 1m", "2d 7h"])
+  expect(
+    columns([
+      ["a", "b"],
+      ["long", "c"],
+    ]),
+  ).toBe("a     b\nlong  c")
+  expect(["My Shop!", "42-things", "...", "x".repeat(40)].map(toAppName)).toEqual([
+    "my-shop",
+    "things",
+    "my-app",
+    "x".repeat(30),
+  ])
+})
