@@ -4,6 +4,7 @@
   "commit": false,
   "fixed": [["portask", "@portask/aws", "@portask/cli"]],
   "access": "public",
+  "format": false,
   "baseBranch": "main",
   "updateInternalDependencies": "patch",
   "ignore": ["example-basic"]

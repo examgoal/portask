@@ -1,6 +1,6 @@
 {
   "name": "portask",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Typed, portable durable tasks for TypeScript. Write once, run on AWS Lambda durable functions.",
   "license": "MIT",
   "homepage": "https://github.com/examgoal/portask#readme",

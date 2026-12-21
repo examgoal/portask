@@ -1,6 +1,6 @@
 {
   "name": "@portask/aws",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "AWS Lambda durable functions adapter, client and deployer for portask.",
   "license": "MIT",
   "homepage": "https://github.com/examgoal/portask#readme",
