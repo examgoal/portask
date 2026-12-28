@@ -48,7 +48,7 @@
   "dependencies": {
     "@portask/aws": "workspace:^",
     "chokidar": "^6.0.1",
-    "croner": "^11.2.0",
+    "croner": "^11.2.1",
     "esbuild": "^0.28.2",
     "picocolors": "^1.1.1"
   },
@@ -58,7 +58,7 @@
   "devDependencies": {
     "portask": "workspace:*",
     "preact": "^11.3.0",
-    "vite": "^8.4.5",
+    "vite": "^8.4.6",
     "zod": "^4.6.7"
   }
 }
