@@ -94,15 +94,15 @@
     "test:live": "vitest run --config vitest.live.config.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-apigatewayv2": "^3.1194.0",
-    "@aws-sdk/client-cloudwatch-logs": "^3.1194.0",
-    "@aws-sdk/client-eventbridge": "^3.1194.0",
-    "@aws-sdk/client-iam": "^3.1194.0",
-    "@aws-sdk/client-lambda": "^3.1194.0",
-    "@aws-sdk/client-scheduler": "^3.1194.0",
-    "@aws-sdk/client-sns": "^3.1194.0",
-    "@aws-sdk/client-sqs": "^3.1194.0",
-    "@aws-sdk/client-sts": "^3.1194.0",
+    "@aws-sdk/client-apigatewayv2": "^3.1197.0",
+    "@aws-sdk/client-cloudwatch-logs": "^3.1197.0",
+    "@aws-sdk/client-eventbridge": "^3.1197.0",
+    "@aws-sdk/client-iam": "^3.1197.0",
+    "@aws-sdk/client-lambda": "^3.1197.0",
+    "@aws-sdk/client-scheduler": "^3.1197.0",
+    "@aws-sdk/client-sns": "^3.1197.0",
+    "@aws-sdk/client-sqs": "^3.1197.0",
+    "@aws-sdk/client-sts": "^3.1197.0",
     "@aws/durable-execution-sdk-js": "^3.3.0",
     "esbuild": "^0.28.2",
     "fflate": "^0.8.4"
@@ -111,7 +111,7 @@
     "portask": "workspace:^"
   },
   "devDependencies": {
-    "@aws/durable-execution-sdk-js-testing": "^1.4.1",
+    "@aws/durable-execution-sdk-js-testing": "^1.4.2",
     "portask": "workspace:*",
     "zod": "^4.6.7"
   }
