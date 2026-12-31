@@ -2,3 +2,11 @@ packages:
   - "packages/*"
   - "examples/*"
   - "website"
+
+# svgo, which Astro uses for the website, still asks for versions with known vulnerabilities.
+# Remove these when a release of svgo no longer does.
+overrides:
+  "svgo>css-select": "^7.0.0"
+  "svgo>css-what": "^8.1.0"
+  "css-select@7>css-what": "^8.1.0"
+  "css-select@7>domutils": "^4.1.2"
