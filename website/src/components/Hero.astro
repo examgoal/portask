@@ -1,0 +1,77 @@
+---
+import Install from "./Install.astro"
+import Sky from "./Sky.astro"
+
+const { data } = Astro.locals.starlightRoute.entry
+const { title = data.title, tagline, actions = [] } = data.hero ?? {}
+---
+
+<div class="intro">
+  <h1 id="_top" data-page-title>{title}</h1>
+  <p>{tagline}</p>
+  <div>
+    <div class="actions">
+      {actions.map(({ text, link, variant }) => <a href={link} class={variant}>{text}</a>)}
+    </div>
+    <Install />
+  </div>
+</div>
+<Sky />
+
+<style>
+  .intro {
+    display: grid;
+    gap: 1.75rem 4rem;
+    align-items: start;
+    padding: clamp(2.5rem, 7vh, 5rem) var(--pad) clamp(2rem, 5vh, 3rem);
+  }
+  h1 {
+    color: var(--sl-color-white);
+    font-size: clamp(2.5rem, 1.3rem + 3.6vw, 4.25rem);
+    font-weight: 600;
+    letter-spacing: -0.055em;
+    line-height: 1;
+  }
+  p {
+    max-width: 34rem;
+    color: var(--sl-color-gray-3);
+    font-size: 1.0625rem;
+    text-wrap: pretty;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-bottom: 0.9rem;
+  }
+  .actions a {
+    padding: 0.6rem 1.1rem;
+    border: 1px solid var(--sl-color-white);
+    border-radius: 0.375rem;
+    background: var(--sl-color-white);
+    color: var(--sl-color-black);
+    font-size: 0.9375rem;
+    font-weight: 500;
+    text-decoration: none;
+  }
+  .actions a:hover {
+    opacity: 0.88;
+  }
+  .actions a.minimal {
+    border-color: var(--sl-color-gray-5);
+    background: transparent;
+    color: var(--sl-color-white);
+  }
+  .actions a.minimal:hover {
+    background: var(--hover);
+    opacity: 1;
+  }
+  @media (min-width: 64rem) {
+    .intro {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    h1 {
+      grid-column: 1 / -1;
+    }
+  }
+</style>

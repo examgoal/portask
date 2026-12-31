@@ -1,0 +1,41 @@
+<div class="features"><slot /></div>
+
+<style>
+  .features {
+    display: grid;
+    gap: 1px;
+    border-bottom: 1px solid var(--line);
+    background: var(--line);
+  }
+  .features > :global(div) {
+    margin: 0;
+    padding: 2.25rem var(--pad);
+    background: var(--sl-color-bg);
+  }
+  .features :global(h3) {
+    font-size: 1.125rem;
+    letter-spacing: -0.02em;
+  }
+  .features :global(p) {
+    margin-top: 0.5rem;
+    color: var(--sl-color-gray-3);
+    font-size: 0.9375rem;
+    text-wrap: pretty;
+  }
+  @media (min-width: 50rem) {
+    .features {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+    .features > :global(div) {
+      grid-column: span 2;
+      padding: 2.75rem calc(var(--pad) * 0.6);
+    }
+    .features > :global(div:nth-child(3)) {
+      padding-inline-start: var(--pad);
+    }
+    .features > :global(div:nth-child(-n + 2)) {
+      grid-column: span 3;
+      padding-inline: var(--pad);
+    }
+  }
+</style>

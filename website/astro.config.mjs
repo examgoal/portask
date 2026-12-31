@@ -2,6 +2,7 @@ import starlight from "@astrojs/starlight"
 import { defineConfig } from "astro/config"
 import linksValidator from "starlight-links-validator"
 import llmsTxt from "starlight-llms-txt"
+import { dark, light } from "./src/code-themes.mjs"
 
 const repository = "https://github.com/examgoal/portask"
 
@@ -14,7 +15,48 @@ export default defineConfig({
       title: "portask",
       description: "Typed serverless functions and durable tasks for TypeScript that run in your own AWS account.",
       favicon: "/favicon.svg",
-      customCss: ["./src/styles/theme.css"],
+      customCss: [
+        "@fontsource-variable/geist/wght.css",
+        "@fontsource-variable/geist-mono/wght.css",
+        "./src/styles/theme.css",
+      ],
+      components: {
+        Header: "./src/components/Header.astro",
+        Hero: "./src/components/Hero.astro",
+        Footer: "./src/components/Footer.astro",
+      },
+      expressiveCode: {
+        themes: [dark, light],
+        useStarlightUiThemeColors: false,
+        styleOverrides: {
+          borderRadius: "0.5rem",
+          borderColor: "var(--line)",
+          codeBackground: "var(--panel)",
+          codeFontFamily: "var(--__sl-font-mono)",
+          codeFontSize: "0.8125rem",
+          codeLineHeight: "1.6",
+          codePaddingBlock: "1.125rem",
+          codePaddingInline: "1.25rem",
+          uiFontFamily: "var(--__sl-font)",
+          uiFontSize: "0.8125rem",
+          frames: {
+            shadowColor: "transparent",
+            editorBackground: "var(--panel)",
+            editorTabBarBackground: "var(--panel)",
+            editorTabBarBorderColor: "var(--line)",
+            editorTabBarBorderBottomColor: "var(--line)",
+            editorActiveTabBackground: "transparent",
+            editorActiveTabForeground: "var(--sl-color-gray-3)",
+            editorActiveTabBorderColor: "transparent",
+            editorActiveTabIndicatorTopColor: "transparent",
+            editorActiveTabIndicatorBottomColor: "transparent",
+            terminalBackground: "var(--panel)",
+            terminalTitlebarBackground: "var(--panel)",
+            terminalTitlebarBorderBottomColor: "var(--line)",
+            terminalTitlebarForeground: "var(--sl-color-gray-3)",
+          },
+        },
+      },
       social: [{ icon: "github", label: "GitHub", href: repository }],
       editLink: { baseUrl: `${repository}/edit/main/website/` },
       lastUpdated: true,

@@ -30,18 +30,18 @@ const rows = [
 
 <style>
   .run {
-    margin: 0;
+    margin: 2rem 0 0;
     padding: 1.25rem;
-    border: 1px solid var(--sl-color-gray-5);
+    border: 1px solid var(--line);
     border-radius: 0.5rem;
-    background: var(--sl-color-bg-nav);
+    background: var(--panel);
     font-size: var(--sl-text-sm);
   }
   figcaption {
     display: flex;
     justify-content: space-between;
     margin-bottom: 1.25rem;
-    font-family: var(--sl-font-mono);
+    font-family: var(--__sl-font-mono);
   }
   .id {
     color: var(--sl-color-white);
@@ -78,7 +78,7 @@ const rows = [
     left: 0.4rem;
     top: 1.35rem;
     bottom: -0.15rem;
-    border-left: 2px var(--line, solid) var(--state);
+    border-left: 2px var(--stroke, solid) var(--state);
   }
   li:last-child::after {
     display: none;
@@ -88,7 +88,7 @@ const rows = [
   }
   .wait {
     --state: var(--run-wait);
-    --line: dashed;
+    --stroke: dashed;
   }
   .wait::before {
     background: transparent;
@@ -96,7 +96,7 @@ const rows = [
   }
   .name {
     color: var(--sl-color-white);
-    font-family: var(--sl-font-mono);
+    font-family: var(--__sl-font-mono);
   }
   .kind,
   .note {
@@ -113,7 +113,7 @@ const rows = [
   figure > p {
     margin: 0;
     padding-top: 1rem;
-    border-top: 1px solid var(--sl-color-gray-5);
+    border-top: 1px solid var(--line);
     color: var(--sl-color-gray-3);
   }
   figure > p span {

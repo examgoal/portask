@@ -1,0 +1,61 @@
+---
+/** The way of one payment through the four definitions beside it. */
+const stops = [
+  { name: "POST /orders/{id}/payments", by: "API Gateway" },
+  { name: "pay", by: "Lambda" },
+  { name: "order-paid", by: "SNS topic" },
+  { name: "on-paid", by: "Lambda" },
+  { name: "print-label", by: "SQS queue, five at a time" },
+]
+---
+
+<ol class="not-content" aria-label="What happens when an order is paid">
+  {
+    stops.map(({ name, by }) => (
+      <li>
+        <code>{name}</code>
+        <span>{by}</span>
+      </li>
+    ))
+  }
+</ol>
+
+<style>
+  ol {
+    margin: 2rem 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--sl-text-sm);
+  }
+  li {
+    position: relative;
+    padding: 0 0 1.25rem 1.75rem;
+  }
+  li::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.4rem;
+    width: 0.65rem;
+    height: 0.65rem;
+    border-radius: 50%;
+    background: var(--sl-color-white);
+  }
+  li:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    left: calc(0.325rem - 0.5px);
+    top: 1.3rem;
+    bottom: -0.15rem;
+    border-left: 1px solid var(--sl-color-gray-4);
+  }
+  code {
+    display: block;
+    color: var(--sl-color-white);
+    font-family: var(--__sl-font-mono);
+    overflow-wrap: anywhere;
+  }
+  span {
+    color: var(--sl-color-gray-3);
+  }
+</style>

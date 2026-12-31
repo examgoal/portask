@@ -1,0 +1,41 @@
+---
+/** A full-width part of the homepage. `split` puts the text on the left and what it is about on the right. */
+interface Props {
+  split?: boolean
+}
+const { split } = Astro.props
+---
+
+<section class:list={{ split }}><slot /></section>
+
+<style>
+  section {
+    padding: clamp(3rem, 8vw, 6rem) var(--pad);
+    border-bottom: 1px solid var(--line);
+  }
+  section > :global(* + *) {
+    margin-top: 1.5rem;
+  }
+  section :global(h2) {
+    margin: 0;
+    font-size: clamp(1.75rem, 1.2rem + 1.8vw, 2.5rem);
+    letter-spacing: -0.045em;
+    line-height: 1.1;
+  }
+  section :global(p) {
+    max-width: 38rem;
+    color: var(--sl-color-gray-3);
+    text-wrap: pretty;
+  }
+  @media (min-width: 64rem) {
+    .split {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 2.15fr);
+      gap: 3rem;
+    }
+    .split > :global(*) {
+      margin: 0;
+      min-width: 0;
+    }
+  }
+</style>

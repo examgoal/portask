@@ -1,0 +1,285 @@
+---
+/**
+ * One run across five days of sky. It starts on Monday at 14:00, sleeps for three days, and then waits
+ * 19 hours for a person. The sun sets behind the ground at 18:00, like the clock says.
+ */
+const HOURS = 120
+const at = (hour: number) => `${((hour / HOURS) * 100).toFixed(2)}%`
+const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
+
+// Each day is a dome of light that stands on the horizon, with dawn and dusk as its edge.
+const sky = days
+  .map(
+    (_, day) =>
+      `radial-gradient(ellipse 9.2% 175% at ${at(day * 24 + 12)} 100%, #d3e9f7, #8cc3ee 22%, #5b9ade 40%, #8f9fcb 49%, #f3b27c 58%, #dd6645 68%, #7b3560 79%, #2a2050 90%, transparent)`,
+  )
+  .join(", ")
+
+// The same stars in every build.
+let seed = 7
+const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+const stars = Array.from({ length: 90 }, () => {
+  const night = Math.floor(random() * 6) * 24 - 3.2 + random() * 7.4
+  return { left: night, top: random() * 78, size: random() > 0.8 ? 2 : 1, opacity: 0.35 + random() * 0.6 }
+}).filter(({ left }) => left > 0.5 && left < HOURS - 0.5)
+
+const moments = [
+  { hour: 14, name: "load user", time: "0.2 seconds of compute" },
+  { hour: 86, name: "ask the manager", time: "under a second" },
+  { hour: 105, name: "send email", time: "0.9 seconds" },
+]
+---
+
+<run-sky class="not-content">
+  <div class="sky" style={{ backgroundImage: sky }} aria-hidden="true">
+    {
+      stars.map(({ left, top, size, opacity }) => (
+        <i class="star" style={`left:${at(left)};top:${top.toFixed(1)}%;width:${size}px;height:${size}px;opacity:${opacity.toFixed(2)}`} />
+      ))
+    }
+    {days.map((day, index) => <span class="day" style={`left:${at(index * 24)}`}>{day}</span>)}
+    <div class="sun"></div>
+    {moments.map(({ hour }) => <div class="beam" style={`left:${at(hour)}`} />)}
+    <div class="ground">
+      <div class="run" style={`left:${at(14)};width:${at(105 - 14)}`}></div>
+      {moments.map(({ hour }) => <div class="dot" style={`left:${at(hour)}`} />)}
+      <div class="now"></div>
+    </div>
+  </div>
+  <ul>
+    {
+      moments.map(({ hour, name, time }) => (
+        <li style={`left:${at(hour)}`}>
+          <b>{name}</b>
+          <span>{time}</span>
+        </li>
+      ))
+    }
+  </ul>
+  <div class="read">
+    <label for="run-time">Move through the run</label>
+    <input id="run-time" type="range" min="14" max="105" step="0.5" value="60" aria-describedby="run-state" />
+    <p id="run-state"><b>Wed 12:00</b> <span>Sleeping. No function is running.</span></p>
+  </div>
+</run-sky>
+
+<script>
+  const START = 14
+  const ANSWERED = 105
+  const ASKED = 86
+  const SECONDS = 4.8
+  const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri"]
+
+  const stateAt = (hour: number) => {
+    if (hour <= START) return "“load user” runs for 0.2 seconds."
+    if (hour < ASKED) return "Sleeping. No function is running."
+    if (hour === ASKED) return "Awake for a moment, to ask the manager."
+    if (hour < ANSWERED) return "Waiting for the manager. No function is running."
+    return "Answered. The email is sent, and the run is done."
+  }
+
+  customElements.define(
+    "run-sky",
+    class extends HTMLElement {
+      connectedCallback() {
+        const input = this.querySelector("input")!
+        const [time, state] = this.querySelectorAll<HTMLElement>("#run-state > *")
+        const show = (hour: number) => {
+          // The sun is highest at noon, and on the horizon at 6:00 and 18:00.
+          const height = -Math.cos((hour / 24) * 2 * Math.PI)
+          this.style.setProperty("--now", `${(hour / 120) * 100}%`)
+          this.style.setProperty("--sun", `${78 - height * 52}%`)
+          const half = Math.round(hour * 2) / 2
+          time.textContent = `${DAYS[Math.floor(half / 24)]} ${String(Math.floor(half % 24)).padStart(2, "0")}:${half % 1 ? "30" : "00"}`
+          state.textContent = stateAt(half)
+          input.setAttribute("aria-valuetext", `${time.textContent}. ${state.textContent}`)
+        }
+
+        let frame = 0
+        const stop = () => cancelAnimationFrame(frame)
+        input.addEventListener("input", () => {
+          stop()
+          show(input.valueAsNumber)
+        })
+        input.addEventListener("pointerdown", stop)
+        show(input.valueAsNumber)
+        if (matchMedia("(prefers-reduced-motion: reduce)").matches) return
+
+        // Plays once.
+        let began: number | undefined
+        const play = (now: number) => {
+          began ??= now
+          const part = Math.min((now - began) / 1000 / SECONDS, 1)
+          const hour = START + (ANSWERED - START) * part
+          input.valueAsNumber = hour
+          show(hour)
+          if (part < 1) frame = requestAnimationFrame(play)
+        }
+        frame = requestAnimationFrame(play)
+      }
+    },
+  )
+</script>
+
+<style>
+  run-sky {
+    --now: 50%;
+    --sun: 26%;
+    display: block;
+    border-block: 1px solid var(--line);
+  }
+  .sky {
+    position: relative;
+    height: clamp(14rem, 40vh, 24rem);
+    overflow: hidden;
+    background-color: #050816;
+    /* The horizon is where the ground begins. */
+    background-size: 100% 78%;
+    background-repeat: no-repeat;
+  }
+  /* Darker towards the top. */
+  .sky::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 22%;
+    background: linear-gradient(rgb(5 8 22 / 0.75), rgb(5 8 22 / 0) 65%);
+  }
+  .star {
+    position: absolute;
+    mix-blend-mode: screen;
+    border-radius: 50%;
+    background: #fff;
+  }
+  .day {
+    position: absolute;
+    top: 0.9rem;
+    width: 20%;
+    color: #fff;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    text-align: center;
+    text-shadow: 0 1px 6px rgb(4 8 24 / 0.7);
+  }
+  .sun {
+    position: absolute;
+    left: var(--now);
+    top: var(--sun);
+    width: 3.25rem;
+    height: 3.25rem;
+    margin: -1.625rem;
+    border-radius: 50%;
+    background: #fff6df;
+    box-shadow:
+      0 0 1.5rem 0.4rem rgb(255 240 200 / 0.75),
+      0 0 6rem 3rem rgb(255 214 150 / 0.4);
+  }
+  .beam {
+    position: absolute;
+    top: 0;
+    bottom: 22%;
+    width: 2px;
+    margin-inline-start: -1px;
+    background: linear-gradient(rgb(255 255 255 / 0), #fff 55%);
+  }
+  .ground {
+    position: absolute;
+    inset: 78% 0 0;
+    border-top: 1px solid rgb(255 255 255 / 0.25);
+    background: #0a0a0a;
+  }
+  .run {
+    position: absolute;
+    top: 50%;
+    border-top: 2px dashed #7d7d7d;
+    transform: translateY(-1px);
+  }
+  .dot,
+  .now {
+    position: absolute;
+    top: 50%;
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
+  }
+  .dot {
+    width: 0.8rem;
+    height: 0.8rem;
+    background: #fff;
+  }
+  .now {
+    left: var(--now);
+    width: 1.35rem;
+    height: 1.35rem;
+    border: 2px solid #ffc178;
+  }
+  ul {
+    position: relative;
+    height: 4.25rem;
+    margin: 0;
+    padding: 0;
+    border-bottom: 1px solid var(--line);
+    list-style: none;
+  }
+  li {
+    position: absolute;
+    top: 0.75rem;
+    max-width: 11.5rem;
+    margin-inline-start: -0.4rem;
+    font-size: 0.8125rem;
+    line-height: 1.5;
+  }
+  li > * {
+    display: block;
+  }
+  li b,
+  p b {
+    color: var(--sl-color-white);
+    font-weight: 500;
+  }
+  li b {
+    font-family: var(--__sl-font-mono);
+  }
+  li span,
+  .read {
+    color: var(--sl-color-gray-3);
+  }
+  .read {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 1.25rem;
+    padding: 0.6rem var(--pad);
+    font-size: var(--sl-text-sm);
+  }
+  .read p {
+    flex: 1 1 21rem;
+    margin: 0;
+  }
+  .read b {
+    display: inline-block;
+    min-width: 5.2em;
+    font-variant-numeric: tabular-nums;
+  }
+  input {
+    flex: 0 1 17rem;
+    height: 2.75rem;
+    accent-color: var(--sl-color-white);
+    cursor: pointer;
+  }
+  @media (max-width: 63.99rem) {
+    /* No room for the names, and the line below says the same. */
+    ul {
+      display: none;
+    }
+  }
+  @media (max-width: 30rem) {
+    .day {
+      font-size: 0;
+    }
+    .day::first-letter {
+      font-size: 0.8125rem;
+    }
+    input {
+      flex-basis: 100%;
+    }
+  }
+</style>

@@ -8,33 +8,46 @@ hero:
   actions:
     - text: Get started
       link: /portask/start/quickstart/
-      icon: right-arrow
     - text: Functions or tasks?
       link: /portask/functions/overview/
       variant: minimal
 ---
 
-import Pair from "../../components/Pair.astro"
+import Features from "../../components/Features.astro"
+import Flow from "../../components/Flow.astro"
 import RunTimeline from "../../components/RunTimeline.astro"
+import Section from "../../components/Section.astro"
+
+<Section split>
+<div>
 
 ## Ordinary functions
 
 An endpoint, a topic, a queue or a schedule is one definition in your code. `portask deploy` makes the Lambda function, and the
 API Gateway, SNS, SQS or EventBridge setup that calls it.
 
+<Flow />
+
+</div>
+<div>
+
 ```ts title="src/functions/orders.ts"
 import { http, queue, subscribe, topic } from "portask"
 import { z } from "zod"
 
-export const orderPaid = topic({ id: "order-paid", schema: z.object({ orderId: z.string() }) })
+export const orderPaid = topic({
+  id: "order-paid",
+  schema: z.object({ orderId: z.string() }),
+})
 
 export const pay = http({
   id: "pay",
   route: "POST /orders/{id}/payments",
   body: z.object({ amount: z.number().positive() }),
   run: async ({ params, body }, ctx) => {
-    const payment = await payments.charge({ orderId: params.id, amount: body.amount })
-    await ctx.publish(orderPaid, { orderId: params.id })
+    const orderId = params.id
+    const payment = await payments.charge({ orderId, amount: body.amount })
+    await ctx.publish(orderPaid, { orderId })
     return payment // sent as JSON
   },
 })
@@ -53,12 +66,21 @@ export const printLabel = queue({
 })
 ```
 
+</div>
+</Section>
+
+<Section split>
+<div>
+
 ## Tasks that can wait
 
 When work has several steps, waits for a person or takes days, make it a task. Each step is recorded, so the task survives
 crashes and deploys, and uses no compute while it sleeps.
 
-<Pair>
+<RunTimeline />
+
+</div>
+<div>
 
 ```ts title="src/tasks/onboarding.ts"
 import { event, task } from "portask"
@@ -90,43 +112,92 @@ export const onboard = task({
 })
 ```
 
-<RunTimeline />
+</div>
+</Section>
 
-</Pair>
+<Features>
+<div>
 
-## What you get
+### Types from end to end
 
-**Types from end to end.** Path parameters, bodies, messages, task inputs and outputs are checked in your editor, without code
-generation. Schemas check them again at run time.
+Path parameters, bodies, messages, task inputs and outputs are checked in your editor, without code generation. Schemas check
+them again at run time.
 
-**Nothing to host.** Everything runs on AWS's own services in your account: Lambda, API Gateway, SNS, SQS and EventBridge. There is
-no portask server or database, and no portask account.
+</div>
+<div>
 
-**The same on your laptop.** [`portask dev`](/portask/start/local-development/) serves your endpoints, delivers messages with
-retries, and replays tasks the way AWS does, with a dashboard to look inside. [Tests](/portask/write/testing/) run week-long
-tasks in milliseconds.
+### Nothing to host
 
-**Steps that are recorded.** A step of a task that has finished never runs again. One that throws is
-[retried](/portask/write/steps/#retries).
+Everything runs on AWS's own services in your account: Lambda, API Gateway, SNS, SQS and EventBridge. There is no portask server
+or database, and no portask account.
 
-**Your code stays portable.** Apart from triggers for AWS events, nothing you write imports from AWS. An
-[adapter](/portask/project/adapters/) brings it to another platform.
+</div>
+<div>
+
+### The same on your laptop
+
+[`portask dev`](/portask/start/local-development/) serves your endpoints, delivers messages with retries, and replays tasks the
+way AWS does, with a dashboard to look inside. [Tests](/portask/write/testing/) run week-long tasks in milliseconds.
+
+</div>
+<div>
+
+### Steps that are recorded
+
+A step of a task that has finished never runs again. One that throws is [retried](/portask/write/steps/#retries).
+
+</div>
+<div>
+
+### Code that stays portable
+
+Apart from triggers for AWS events, nothing you write imports from AWS. An [adapter](/portask/project/adapters/) brings it to
+another platform.
+
+</div>
+</Features>
+
+<Section split>
+<div>
 
 ## Use it from your app
+
+The client knows your tasks by their types. It also
+[publishes, sends and calls functions](/portask/start/trigger/#topics-queues-and-functions).
+
+</div>
+<div>
 
 ```ts title="src/app.ts"
 import { aws } from "@portask/aws"
 import { createClient } from "portask"
-import type * as tasks from "./tasks/onboarding" // types only, so no task code ends up in your app
+// Types only, so no task code ends up in your app.
+import type * as tasks from "./tasks/onboarding"
 
-const client = createClient<typeof tasks>(aws({ app: "shop", stage: "prod" }))
+const client = createClient<typeof tasks>(
+  aws({ app: "shop", stage: "prod" }),
+)
 
-const run = await client.trigger("onboard-user", { userId: "u1" }, { idempotencyKey: "u1" })
+const run = await client.trigger(
+  "onboard-user",
+  { userId: "u1" },
+  { idempotencyKey: "u1" },
+)
 ```
 
-The client also [publishes, sends and calls functions](/portask/start/trigger/#topics-queues-and-functions).
+</div>
+</Section>
+
+<Section split>
+<div>
 
 ## Is it ready?
 
+</div>
+<div>
+
 portask is young. The [status page](/portask/project/status/) lists what has been tested on real AWS accounts, what has
 not, and what the version numbers promise.
+
+</div>
+</Section>

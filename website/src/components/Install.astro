@@ -1,0 +1,54 @@
+---
+const command = "npm install portask @portask/aws"
+---
+
+<copy-command data-command={command}>
+  <code>{command}</code>
+  <button type="button" aria-label="Copy the install command">Copy</button>
+</copy-command>
+
+<script>
+  customElements.define(
+    "copy-command",
+    class extends HTMLElement {
+      connectedCallback() {
+        const button = this.querySelector("button")!
+        button.addEventListener("click", async () => {
+          const copied = await navigator.clipboard.writeText(this.dataset.command!).then(
+            () => true,
+            () => false,
+          )
+          button.textContent = copied ? "Copied" : "Select it"
+          setTimeout(() => {
+            button.textContent = "Copy"
+          }, 1500)
+        })
+      }
+    },
+  )
+</script>
+
+<style>
+  copy-command {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.75rem;
+    max-width: 100%;
+    color: var(--sl-color-gray-3);
+    font-size: 0.8125rem;
+  }
+  code {
+    overflow-x: auto;
+    font-family: var(--__sl-font-mono);
+    white-space: nowrap;
+  }
+  button {
+    padding: 0.35rem 0.5rem;
+    border: 0;
+    border-radius: 0.3rem;
+    background: var(--hover);
+    color: var(--sl-color-white);
+    font: inherit;
+    cursor: pointer;
+  }
+</style>
